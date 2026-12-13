@@ -1,0 +1,7 @@
+# Backend local - traitement et classement audio
+fastapi>=0.110
+uvicorn[standard]>=0.29
+yt-dlp>=2024.8.6
+mutagen>=1.47
+# Note : ffmpeg doit etre installe separement et accessible dans le PATH
+#   Windows : winget install Gyan.FFmpeg   |   macOS : brew install ffmpeg   |   Linux : sudo apt install ffmpeg

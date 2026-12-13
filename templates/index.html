@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Traitement et classement audio en local.">
+  <title>TrackSnap</title>
+  <link rel="icon" type="image/x-icon" href="/static/Snaptracklogo.ico">
+
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+
+<body>
+  <div class="fond" aria-hidden="true">
+    <span class="halo halo-1"></span>
+    <span class="halo halo-2"></span>
+    <span class="halo halo-3"></span>
+  </div>
+
+  <a class="lien-evitement" href="#contenu-principal">Aller au contenu principal</a>
+
+  <!-- ===================== EN-TÊTE ===================== -->
+  <header class="entete verre" role="banner">
+    <h1 class="entete-titre">
+      <span class="entete-logo" aria-hidden="true">♪</span>
+      TrackSnap
+    </h1>
+
+    <div class="entete-actions">
+      <button type="button" id="btn-personnaliser" class="bouton bouton-secondaire"
+              aria-haspopup="dialog" aria-controls="panneau-perso">
+        Personnaliser
+      </button>
+      <button type="button" id="btn-arreter-appli" class="bouton bouton-secondaire">
+        Arrêter l'appli
+      </button>
+      <span id="etat-arret" class="aide" role="status" aria-live="polite"></span>
+    </div>
+  </header>
+
+  <main id="contenu-principal" class="principal">
+
+    <!-- ===================== FORMULAIRE DE LOT ===================== -->
+    <section class="carte verre" aria-labelledby="titre-lot">
+      <h2 id="titre-lot" class="carte-titre">Nouveau lot</h2>
+
+      <form id="formulaire-lot" novalidate>
+
+        <div class="champ">
+          <label for="items">Pistes (une URL ou une requête par ligne)</label>
+          <textarea id="items" name="items" rows="7" spellcheck="false"
+                    placeholder="https://…&#10;Artiste - Titre libre de droits&#10;…"
+                    aria-describedby="aide-items" required></textarea>
+          <p id="aide-items" class="aide">
+            Maximum 50 pistes par lot. Tu peux cliquer sur <strong>Préparer &amp; pré-écouter</strong> pour vérifier les recherches,
+            remplacer un lien sur place ou retirer une piste avant de lancer le téléchargement.
+          </p>
+        </div>
+
+        <!-- Zone de préparation / pré-écoute / remplacement de lien -->
+        <div id="zone-preparation" class="zone-preparation" hidden>
+          <div class="preparation-entete">
+            <div>
+              <h3 class="preparation-titre">Pré-écoute &amp; validation avant téléchargement</h3>
+              <p id="preparation-resume" class="aide"></p>
+            </div>
+            <button type="button" id="btn-vider-preparation" class="bouton bouton-secondaire">
+              Masquer
+            </button>
+          </div>
+          <ul id="liste-preparation" class="liste-preparation"></ul>
+        </div>
+
+        <div class="grille-options">
+
+          <div class="champ">
+            <label for="categorie">Catégorie</label>
+            <input type="text" id="categorie" name="categorie" list="liste-categories"
+                   maxlength="100" autocomplete="off" placeholder="Ex. Rap FR, Electro" required>
+            <datalist id="liste-categories"></datalist>
+            <div id="categories-rapides" class="puces" role="group" aria-label="Catégories favorites"></div>
+          </div>
+
+          <div class="champ">
+            <label for="bitrate">Bitrate MP3</label>
+            <select id="bitrate" name="bitrate">
+              <option value="128">128 kbps</option>
+              <option value="192" selected>192 kbps</option>
+              <option value="320">320 kbps</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="champ">
+          <label for="dossier-destination">
+            Dossier de destination <span class="aide">(facultatif)</span>
+          </label>
+
+          <div class="champ champ-ligne" style="margin-bottom: 0;">
+            <input type="text" id="dossier-destination" name="dossier_destination"
+                   maxlength="500" autocomplete="off" spellcheck="false"
+                   placeholder="C:\Users\Nom\Music\Rap_FR"
+                   aria-describedby="aide-destination statut-destination">
+            <button type="button" id="btn-enregistrer-raccourci" class="bouton bouton-secondaire"
+                    title="Enregistrer ce dossier comme raccourci pour le mot-clé saisi dans « Catégorie »">
+              Mémoriser
+            </button>
+          </div>
+
+          <div id="raccourcis-rapides" class="puces" role="group" aria-label="Raccourcis de dossiers"></div>
+
+          <p id="aide-destination" class="aide">
+            Chemin complet d'un dossier de ce PC. Laisse vide pour enregistrer dans
+            <code>downloads/&lt;catégorie&gt;/</code>.
+          </p>
+          <p id="statut-destination" class="aide" role="status" hidden></p>
+        </div>
+
+        <div class="actions-formulaire">
+          <button type="button" id="btn-preparer" class="bouton bouton-secondaire">
+            Préparer &amp; pré-écouter
+          </button>
+          <button type="submit" id="btn-lancer" class="bouton bouton-principal">
+            Lancer le traitement
+          </button>
+        </div>
+
+        <p id="message-formulaire" class="message" role="alert" aria-live="assertive" hidden></p>
+      </form>
+    </section>
+
+    <!-- ===================== SUIVI EN TEMPS RÉEL ===================== -->
+    <section id="zone-suivi" class="carte verre" aria-labelledby="titre-suivi" hidden>
+      <div class="carte-entete">
+        <h2 id="titre-suivi" class="carte-titre">Suivi du lot</h2>
+        <button type="button" id="btn-ouvrir-lot" class="bouton bouton-secondaire">
+          Ouvrir le dossier du lot
+        </button>
+      </div>
+
+      <p class="meta-lot">
+        Lot <code id="lot-id">—</code> ·
+        <span id="lot-etat">en cours</span> ·
+        <span id="lot-compteur">0 / 0</span> ·
+        Dossier <code id="lot-dossier" style="overflow-wrap: anywhere;">—</code>
+      </p>
+
+      <div class="progression-globale">
+        <progress id="progression-globale" max="100" value="0"
+                  aria-label="Progression globale du lot"></progress>
+        <output id="progression-texte" for="progression-globale">0 %</output>
+      </div>
+
+      <ul id="liste-pistes" class="liste-pistes" aria-live="polite"></ul>
+    </section>
+  </main>
+
+  <footer class="pied" role="contentinfo">
+    <p>Application locale · Fonctionne uniquement sur ce PC · </p>
+  </footer>
+
+  <template id="modele-piste">
+    <li class="piste" data-statut="en_attente">
+      <div class="piste-ligne">
+        <p class="piste-nom">
+          <span class="piste-titre"></span>
+          <span class="piste-artiste"></span>
+        </p>
+        <span class="badge" data-role="statut">en attente</span>
+      </div>
+      <progress class="piste-progression" max="100" value="0" aria-label="Progression de la piste"></progress>
+      <p class="piste-erreur" role="status" hidden></p>
+      <audio class="piste-audio" controls preload="none" hidden></audio>
+    </li>
+  </template>
+
+  <!-- ===================== PANNEAU DE PERSONNALISATION ===================== -->
+  <div id="fond-modal" class="fond-modal" hidden></div>
+
+  <dialog id="panneau-perso" class="panneau verre" aria-labelledby="titre-perso">
+    <form method="dialog" id="formulaire-perso">
+      <div class="carte-entete">
+        <h2 id="titre-perso" class="carte-titre">Personnalisation</h2>
+        <button type="button" id="btn-fermer-perso" class="bouton bouton-icone" aria-label="Fermer le panneau">✕</button>
+      </div>
+
+      <fieldset class="groupe">
+        <legend>Apparence</legend>
+
+        <div class="champ champ-ligne">
+          <label for="perso-accent">Couleur d'accentuation</label>
+          <input type="color" id="perso-accent" value="#7c9cff">
+        </div>
+
+        <div class="champ">
+          <label for="perso-blur">Flou du verre <output id="sortie-blur" for="perso-blur">24 px</output></label>
+          <input type="range" id="perso-blur" min="0" max="60" step="1" value="24">
+        </div>
+
+        <div class="champ">
+          <label for="perso-transparence">Transparence <output id="sortie-transparence" for="perso-transparence">12 %</output></label>
+          <input type="range" id="perso-transparence" min="2" max="40" step="1" value="12">
+        </div>
+
+        <div class="champ">
+          <label for="perso-halos">Intensité des halos <output id="sortie-halos" for="perso-halos">60 %</output></label>
+          <input type="range" id="perso-halos" min="0" max="100" step="1" value="60">
+        </div>
+      </fieldset>
+
+      <fieldset class="groupe">
+        <legend>Valeurs par défaut</legend>
+
+        <div class="champ">
+          <label for="perso-bitrate">Bitrate MP3 par défaut</label>
+          <select id="perso-bitrate">
+            <option value="128">128 kbps</option>
+            <option value="192" selected>192 kbps</option>
+            <option value="320">320 kbps</option>
+          </select>
+        </div>
+      </fieldset>
+
+      <fieldset class="groupe">
+        <legend>Catégories favorites</legend>
+
+        <div class="champ champ-ligne">
+          <label class="sr-only" for="perso-nouvelle-categorie">Nouvelle catégorie favorite</label>
+          <input type="text" id="perso-nouvelle-categorie" maxlength="100" placeholder="Ex. Lo-fi" autocomplete="off">
+          <button type="button" id="btn-ajouter-categorie" class="bouton bouton-secondaire">Ajouter</button>
+        </div>
+
+        <ul id="perso-liste-categories" class="puces puces-editables" aria-label="Catégories favorites enregistrées"></ul>
+      </fieldset>
+
+      <fieldset class="groupe">
+        <legend>Raccourcis de dossiers</legend>
+
+        <p class="aide" style="margin-bottom: 0.9rem;">
+          Associe un mot-clé à un dossier. Saisir ce mot-clé dans « Catégorie » (ou cliquer sur son raccourci)
+          remplit « Dossier de destination ».
+        </p>
+
+        <div class="champ">
+          <label for="perso-raccourci-mot">Mot-clé</label>
+          <input type="text" id="perso-raccourci-mot" maxlength="60" placeholder="Ex. Rap FR" autocomplete="off">
+        </div>
+
+        <div class="champ">
+          <label for="perso-raccourci-chemin">Chemin complet du dossier</label>
+          <input type="text" id="perso-raccourci-chemin" maxlength="500" autocomplete="off" spellcheck="false"
+                 placeholder="C:\Users\Nom\Music\Rap_FR">
+        </div>
+
+        <div class="actions-formulaire" style="margin-top: 0.4rem;">
+          <button type="button" id="btn-ajouter-raccourci" class="bouton bouton-secondaire">Ajouter le raccourci</button>
+        </div>
+
+        <p id="perso-message-raccourci" class="aide" role="status" hidden></p>
+
+        <ul id="perso-liste-raccourcis" class="puces puces-editables" style="margin-top: 0.9rem;"
+            aria-label="Raccourcis de dossiers enregistrés"></ul>
+      </fieldset>
+
+      <div class="actions-formulaire actions-perso">
+        <button type="button" id="btn-reinitialiser-perso" class="bouton bouton-secondaire">Réinitialiser</button>
+        <button type="submit" id="btn-fermer-perso-ok" class="bouton bouton-principal">Terminé</button>
+      </div>
+    </form>
+  </dialog>
+
+  <noscript>
+    <p class="message">JavaScript est nécessaire pour utiliser cette application.</p>
+  </noscript>
+</body>
+</html>
