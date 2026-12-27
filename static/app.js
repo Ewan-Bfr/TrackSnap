@@ -7,12 +7,13 @@
 
   const CLE_REGLAGES = 'studioAudio.reglages.v1';
   const CLE_DERNIER_LOT = 'studioAudio.dernierLot';
+  const CLE_BROUILLON = 'studioAudio.brouillon.v1';
 
   const BITRATES = ['128', '192', '320'];
   const MAX_PISTES_PAR_LOT = 50;
   const MAX_FAVORIS = 20;
   const MAX_RACCOURCIS = 30;
-  const INTERVALLE_SUIVI_MS = 1200;
+  const INTERVALLE_SUIVI_MS = 1000;
   const ECHECS_CONSECUTIFS_MAX = 5;
 
   const LIBELLES_STATUT = {
@@ -21,6 +22,13 @@
     conversion: 'conversion',
     termine: 'terminé',
     erreur: 'erreur',
+    annule: 'annulé',
+  };
+
+  const LIBELLES_ETAT_LOT = {
+    en_cours: 'en cours',
+    termine: 'terminé',
+    annule: 'annulé',
   };
 
   const PRESETS_ACCENT = [
@@ -40,7 +48,7 @@
     transparence: 12,
     halos: 60,
     bitrate: '192',
-    favoris: ['Rap FR', 'Electro'],
+    favoris: [],
     raccourcis: [],
   });
 
@@ -50,36 +58,45 @@
     btnPerso: $('btn-personnaliser'),
     btnArreter: $('btn-arreter-appli'),
     etatArret: $('etat-arret'),
+    alerteSante: $('alerte-sante'),
 
     form: $('formulaire-lot'),
     items: $('items'),
     btnPreparer: $('btn-preparer'),
     zonePreparation: $('zone-preparation'),
     preparationResume: $('preparation-resume'),
+    btnMasquerPreparation: $('btn-masquer-preparation'),
     btnViderPreparation: $('btn-vider-preparation'),
     listePreparation: $('liste-preparation'),
 
     categorie: $('categorie'),
-    datalist: $('liste-categories'),
     rapides: $('categories-rapides'),
     bitrate: $('bitrate'),
     btnLancer: $('btn-lancer'),
     msgForm: $('message-formulaire'),
+    raccourciNom: $('raccourci-nom'),
     destination: $('dossier-destination'),
+    btnParcourirDest: $('btn-parcourir-destination'),
     btnRaccourci: $('btn-enregistrer-raccourci'),
-    raccourcisRapides: $('raccourcis-rapides'),
     statutDestination: $('statut-destination'),
 
     zoneSuivi: $('zone-suivi'),
-    btnOuvrirLot: $('btn-ouvrir-lot'),
+    selectHistorique: $('select-historique-lots'),
+    btnAnnulerLot: $('btn-annuler-lot'),
+    btnRelancerEchecs: $('btn-relancer-echecs'),
     lotId: $('lot-id'),
     lotEtat: $('lot-etat'),
     lotCompteur: $('lot-compteur'),
     lotDossier: $('lot-dossier'),
     progGlobale: $('progression-globale'),
     progTexte: $('progression-texte'),
+    bilanLot: $('bilan-lot'),
     listePistes: $('liste-pistes'),
     modelePiste: $('modele-piste'),
+    zoneTermines: $('zone-termines'),
+    resumeTermines: $('resume-termines'),
+    listeTermines: $('liste-termines'),
+    modelePisteTerminee: $('modele-piste-terminee'),
 
     fondModal: $('fond-modal'),
     dialog: $('panneau-perso'),
@@ -92,11 +109,9 @@
     persoHalos: $('perso-halos'),
     sortieHalos: $('sortie-halos'),
     persoBitrate: $('perso-bitrate'),
-    persoNouvelle: $('perso-nouvelle-categorie'),
-    btnAjouterCategorie: $('btn-ajouter-categorie'),
-    persoListe: $('perso-liste-categories'),
     persoRaccMot: $('perso-raccourci-mot'),
     persoRaccChemin: $('perso-raccourci-chemin'),
+    btnParcourirRacc: $('btn-parcourir-raccourci'),
     btnAjouterRaccourci: $('btn-ajouter-raccourci'),
     msgRaccourci: $('perso-message-raccourci'),
     persoRaccListe: $('perso-liste-raccourcis'),
@@ -105,7 +120,6 @@
 
   const dyn = {
     presets: null,
-    msgCategorie: null,
     notifZone: null,
     notifBoite: null,
     notifTexte: null,
@@ -434,43 +448,43 @@
   }
 
   /* ------------------------------------------------------------------------
-     Catégories favorites
+     Catégories & raccourcis
      ------------------------------------------------------------------------ */
   function rendreCategories() {
-    const boutons = reglages.favoris.map((nom) => {
+    const vus = new Set();
+    const toutes = [];
+    for (const r of reglages.raccourcis) {
+      const cle = cleMotCle(r.mot);
+      if (cle && !vus.has(cle)) {
+        vus.add(cle);
+        toutes.push(r.mot);
+      }
+    }
+
+    const boutons = toutes.map((nom) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = nom;
       b.dataset.categorie = nom;
       b.setAttribute('aria-pressed', 'false');
+      const raccourci = trouverRaccourci(nom);
+      if (raccourci) b.title = `Dossier lié : ${raccourci.chemin}`;
       b.addEventListener('click', () => choisirCategorie(nom));
       return b;
     });
     el.rapides.replaceChildren(...boutons);
 
-    const options = reglages.favoris.map((nom) => {
+    const options = (toutes.length ? toutes : ['Général']).map((nom) => {
       const o = document.createElement('option');
       o.value = nom;
+      o.textContent = nom;
       return o;
     });
-    el.datalist.replaceChildren(...options);
-
-    const lignes = reglages.favoris.map((nom, index) => {
-      const li = document.createElement('li');
-      const libelle = document.createElement('span');
-      libelle.textContent = nom;
-
-      const retirer = document.createElement('button');
-      retirer.type = 'button';
-      retirer.textContent = '✕';
-      retirer.title = `Supprimer « ${nom} »`;
-      retirer.setAttribute('aria-label', `Supprimer la catégorie ${nom}`);
-      retirer.addEventListener('click', () => supprimerFavori(index));
-
-      li.append(libelle, retirer);
-      return li;
-    });
-    el.persoListe.replaceChildren(...lignes);
+    const valeurAvant = el.categorie.value;
+    el.categorie.replaceChildren(...options);
+    if (valeurAvant && [...el.categorie.options].some((o) => o.value === valeurAvant)) {
+      el.categorie.value = valeurAvant;
+    }
 
     majPuceActive();
   }
@@ -485,57 +499,8 @@
 
   function choisirCategorie(nom) {
     el.categorie.value = nom;
-    el.categorie.dispatchEvent(new Event('input', { bubbles: true }));
+    el.categorie.dispatchEvent(new Event('change', { bubbles: true }));
     el.categorie.focus();
-  }
-
-  function messageCategorie(texte, erreur = false) {
-    if (!dyn.msgCategorie) return;
-    dyn.msgCategorie.textContent = texte;
-    dyn.msgCategorie.style.color = erreur ? '#ffb3bf' : '';
-    dyn.msgCategorie.hidden = !texte;
-  }
-
-  function ajouterFavori() {
-    const nom = nettoyerCategorie(el.persoNouvelle.value);
-
-    if (!nom) {
-      messageCategorie('Saisis un nom de catégorie valide.', true);
-      el.persoNouvelle.focus();
-      return;
-    }
-    const existe = reglages.favoris.some(
-      (f) => f.toLocaleLowerCase('fr') === nom.toLocaleLowerCase('fr')
-    );
-    if (existe) {
-      messageCategorie(`« ${nom} » fait déjà partie des favoris.`, true);
-      el.persoNouvelle.focus();
-      return;
-    }
-    if (reglages.favoris.length >= MAX_FAVORIS) {
-      messageCategorie(`Maximum ${MAX_FAVORIS} catégories favorites.`, true);
-      el.persoNouvelle.focus();
-      return;
-    }
-
-    majReglages({ favoris: [...reglages.favoris, nom] });
-    rendreCategories();
-    el.persoNouvelle.value = '';
-    messageCategorie(`« ${nom} » ajoutée aux favoris.`);
-    el.persoNouvelle.focus();
-  }
-
-  function supprimerFavori(index) {
-    const nom = reglages.favoris[index];
-    if (nom === undefined) return;
-
-    majReglages({ favoris: reglages.favoris.filter((_, i) => i !== index) });
-    rendreCategories();
-    messageCategorie(`« ${nom} » supprimée des favoris.`);
-
-    const suivants = el.persoListe.querySelectorAll('button');
-    if (suivants.length) suivants[Math.min(index, suivants.length - 1)].focus();
-    else el.persoNouvelle.focus();
   }
 
   /* ------------------------------------------------------------------------
@@ -567,27 +532,10 @@
   }
 
   function majPuceRaccourciActive() {
-    const champ = el.destination.value.trim();
-    el.raccourcisRapides.querySelectorAll('button').forEach((b) => {
-      const raccourci = trouverRaccourci(b.dataset.mot);
-      const actif = champ !== '' && Boolean(raccourci) && memeChemin(champ, raccourci.chemin);
-      b.setAttribute('aria-pressed', actif ? 'true' : 'false');
-    });
+    majPuceActive();
   }
 
   function rendreRaccourcis() {
-    const boutons = reglages.raccourcis.map((r) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = r.mot;
-      b.dataset.mot = r.mot;
-      b.title = r.chemin;
-      b.setAttribute('aria-pressed', 'false');
-      b.addEventListener('click', () => appliquerRaccourci(r, true));
-      return b;
-    });
-    el.raccourcisRapides.replaceChildren(...boutons);
-
     const lignes = reglages.raccourcis.map((r, index) => {
       const li = document.createElement('li');
       li.style.maxWidth = '100%';
@@ -611,7 +559,7 @@
     });
     el.persoRaccListe.replaceChildren(...lignes);
 
-    majPuceRaccourciActive();
+    rendreCategories();
   }
 
   function appliquerRaccourci(raccourci, depuisClic) {
@@ -686,17 +634,19 @@
 
   function memoriserDepuisFormulaire() {
     resoudreMotCleDestination();
-    const mot = nettoyerMotCle(el.categorie.value);
+    const mot = nettoyerMotCle(
+      (el.raccourciNom && el.raccourciNom.value) || el.categorie.value
+    );
     const chemin = nettoyerChemin(el.destination.value);
 
     if (!mot) {
-      statutDestination("Saisis d'abord une catégorie : elle sert de mot-clé au raccourci.", true);
-      el.categorie.focus();
+      statutDestination("Saisis un nom de catégorie pour ce raccourci.", true);
+      if (el.raccourciNom) el.raccourciNom.focus();
       return;
     }
     if (!chemin || !ressembleACheminComplet(chemin)) {
       statutDestination(
-        'Saisis le chemin complet du dossier à enregistrer (ex. C:\\Users\\Nom\\Music\\Rap_FR).',
+        'Saisis ou choisis le chemin complet du dossier (ex. C:\\Users\\Nom\\Music\\Rap_FR).',
         true
       );
       el.destination.focus();
@@ -708,9 +658,14 @@
       statutDestination(resultat.message, true);
       return;
     }
+    el.categorie.value = mot;
     destinationAuto = mot;
-    majPuceRaccourciActive();
+    if (el.raccourciNom) el.raccourciNom.value = '';
+    majPuceActive();
+    synchroniserDepuisCategorie();
+    sauvegarderBrouillon();
     statutDestination(resultat.message);
+    notifier(resultat.message, 'succes');
   }
 
   function ajouterRaccourciDepuisPanneau() {
@@ -775,7 +730,11 @@
       if (evt.key === 'Enter' && resoudreMotCleDestination()) evt.preventDefault();
     });
 
-    el.categorie.addEventListener('input', synchroniserDepuisCategorie);
+    el.categorie.addEventListener('change', () => {
+      majPuceActive();
+      synchroniserDepuisCategorie();
+      sauvegarderBrouillon();
+    });
     el.btnRaccourci.addEventListener('click', memoriserDepuisFormulaire);
   }
 
@@ -819,13 +778,6 @@
     bloc.append(conteneur);
     champAccent.insertAdjacentElement('afterend', bloc);
     dyn.presets = conteneur;
-
-    const info = document.createElement('p');
-    info.className = 'aide';
-    info.setAttribute('role', 'status');
-    info.hidden = true;
-    el.persoNouvelle.closest('.champ').insertAdjacentElement('afterend', info);
-    dyn.msgCategorie = info;
   }
 
   function majPresetsAccent() {
@@ -836,14 +788,16 @@
   }
 
   function ouvrirPanneau() {
-    messageCategorie('');
+    if (!el.dialog) return;
     messageRaccourci('');
     if (typeof el.dialog.showModal === 'function') {
-      if (!el.dialog.open) el.dialog.showModal();
-    } else {
-      el.dialog.setAttribute('open', '');
-      el.fondModal.hidden = false;
+      try {
+        if (!el.dialog.open) el.dialog.showModal();
+        return;
+      } catch (_) {}
     }
+    el.dialog.setAttribute('open', '');
+    if (el.fondModal) el.fondModal.hidden = false;
   }
 
   function fermerPanneau() {
@@ -870,11 +824,11 @@
     rendreRaccourcis();
     reinitialiserEtatDestination();
     appliquerValeursParDefautAuFormulaire();
-    messageRaccourci('');
-    messageCategorie('Réglages réinitialisés.');
+    messageRaccourci('Réglages réinitialisés.');
   }
 
   function brancherPanneau() {
+    if (!el.btnPerso || !el.dialog) return;
     el.btnPerso.addEventListener('click', ouvrirPanneau);
     el.btnFermerPerso.addEventListener('click', fermerPanneau);
     el.fondModal.addEventListener('click', fermerPanneau);
@@ -913,15 +867,6 @@
       el.bitrate.value = valeur;
     });
 
-    el.btnAjouterCategorie.addEventListener('click', ajouterFavori);
-    el.persoNouvelle.addEventListener('keydown', (evt) => {
-      if (evt.key === 'Enter') {
-        evt.preventDefault();
-        ajouterFavori();
-      }
-    });
-    el.persoNouvelle.addEventListener('input', () => messageCategorie(''));
-
     el.btnAjouterRaccourci.addEventListener('click', ajouterRaccourciDepuisPanneau);
     [el.persoRaccMot, el.persoRaccChemin].forEach((champ) => {
       champ.addEventListener('keydown', (evt) => {
@@ -937,7 +882,88 @@
   }
 
   /* ------------------------------------------------------------------------
-     Pré-écoute, remplacement de lien et retrait avant téléchargement
+     Brouillon du formulaire & vérification santé
+     ------------------------------------------------------------------------ */
+  function sauvegarderBrouillon() {
+    ecrireStockage(
+      CLE_BROUILLON,
+      JSON.stringify({
+        items: el.items.value,
+        categorie: el.categorie.value,
+        destination: el.destination.value,
+      })
+    );
+  }
+
+  function restaurerBrouillon() {
+    const brut = lireStockage(CLE_BROUILLON);
+    if (brut) {
+      try {
+        const b = JSON.parse(brut);
+        if (b && typeof b === 'object') {
+          if (typeof b.items === 'string') el.items.value = b.items;
+          if (
+            typeof b.categorie === 'string' &&
+            [...el.categorie.options].some((o) => o.value === b.categorie)
+          ) {
+            el.categorie.value = b.categorie;
+          }
+          if (typeof b.destination === 'string') el.destination.value = b.destination;
+        }
+      } catch (_) {}
+    }
+    majPuceActive();
+    if (!el.destination.value.trim()) synchroniserDepuisCategorie();
+  }
+
+  async function verifierSante() {
+    if (!el.alerteSante) return;
+    try {
+      const sante = await requete('/api/sante');
+      if (sante && sante.ffmpeg === false) {
+        el.alerteSante.textContent =
+          "FFmpeg est introuvable dans le PATH : la conversion en MP3 échouera tant qu'il n'est pas installé.";
+        el.alerteSante.hidden = false;
+      } else {
+        el.alerteSante.hidden = true;
+      }
+    } catch (_) {}
+  }
+
+  function stopperAutresAudios(sourceAudio) {
+    document.querySelectorAll('audio').forEach((a) => {
+      if (a !== sourceAudio && !a.paused) a.pause();
+    });
+  }
+
+  async function choisirDossierPourChamp(champ, bouton, afficherErreur) {
+    if (!champ || !bouton) return;
+    bouton.disabled = true;
+    const texteOriginal = bouton.textContent;
+    bouton.textContent = '…';
+    if (afficherErreur) afficherErreur('');
+    try {
+      const res = await requete('/api/choisir-dossier', { method: 'POST' });
+      if (!res || typeof res !== 'object') {
+        throw new Error('Réponse invalide du sélecteur de dossier.');
+      }
+      if (res.chemin) {
+        champ.value = res.chemin;
+        champ.dispatchEvent(new Event('input', { bubbles: true }));
+        notifier(`Dossier sélectionné : ${res.chemin}`, 'info');
+      }
+    } catch (err) {
+      const msg = err.message || "Impossible d'ouvrir le sélecteur de dossier.";
+      if (afficherErreur) afficherErreur(msg);
+      notifier(msg, 'erreur');
+    } finally {
+      bouton.disabled = false;
+      bouton.textContent = texteOriginal;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Pré-écoute (uniquement avant téléchargement)
      ------------------------------------------------------------------------ */
   let preparationPistes = [];
   let preparationActive = false;
@@ -945,6 +971,18 @@
   function synchroniserTextareaDepuisPreparation() {
     if (!preparationActive) return;
     el.items.value = preparationPistes.map((p) => p.entree).join('\n');
+    sauvegarderBrouillon();
+  }
+
+  function masquerPreparation() {
+    el.zonePreparation.hidden = true;
+  }
+
+  function fermerPreparation() {
+    preparationActive = false;
+    preparationPistes = [];
+    el.listePreparation.replaceChildren();
+    el.zonePreparation.hidden = true;
   }
 
   function rendrePreparation() {
@@ -957,25 +995,25 @@
     const recherches = preparationPistes.filter((p) => !p.etaitUrl).length;
     definirTexte(
       el.preparationResume,
-      `${pluriel(preparationPistes.length, 'piste')} prête${preparationPistes.length > 1 ? 's' : ''} (${recherches} recherche${recherches > 1 ? 's' : ''} vérifiée${recherches > 1 ? 's' : ''}). Tu peux pré-écouter, remplacer un lien ou retirer une piste.`
+      `${pluriel(preparationPistes.length, 'piste')} prête${preparationPistes.length > 1 ? 's' : ''} (${recherches} recherche${recherches > 1 ? 's' : ''} vérifiée${recherches > 1 ? 's' : ''}). Pré-écoute uniquement avant téléchargement.`
     );
 
     const noeuds = preparationPistes.map((piste, index) => {
       const li = document.createElement('li');
-      li.className = 'preparation-item';
+      li.className = 'prep-item prep-item-compact';
 
       const entete = document.createElement('div');
-      entete.className = 'preparation-ligne';
+      entete.className = 'prep-haut';
 
       const infos = document.createElement('div');
-      infos.className = 'preparation-infos';
+      infos.className = 'prep-infos';
 
       const titre = document.createElement('p');
-      titre.className = 'preparation-titre-piste';
+      titre.className = 'prep-titre';
       titre.textContent = piste.titre || piste.entree;
 
       const meta = document.createElement('p');
-      meta.className = 'aide';
+      meta.className = 'prep-meta';
       const partiesMeta = [];
       if (piste.artiste) partiesMeta.push(piste.artiste);
       if (piste.duree) partiesMeta.push(piste.duree);
@@ -985,35 +1023,75 @@
 
       infos.append(titre, meta);
 
+      const actions = document.createElement('div');
+      actions.className = 'prep-actions';
+
+      let audioEl = null;
+      if (piste.streamUrl && !piste.erreur) {
+        const btnEcouter = document.createElement('button');
+        btnEcouter.type = 'button';
+        btnEcouter.className = 'bouton bouton-secondaire bouton-petit';
+        btnEcouter.textContent = '▶ Écouter';
+        btnEcouter.addEventListener('click', () => {
+          if (!audioEl) {
+            audioEl = document.createElement('audio');
+            audioEl.className = 'piste-audio';
+            audioEl.controls = true;
+            audioEl.preload = 'auto';
+            audioEl.src = piste.streamUrl;
+            audioEl.addEventListener('play', () => {
+              btnEcouter.textContent = '⏸ Pause';
+            });
+            audioEl.addEventListener('pause', () => {
+              btnEcouter.textContent = '▶ Écouter';
+            });
+            audioEl.addEventListener('ended', () => {
+              btnEcouter.textContent = '▶ Écouter';
+            });
+            li.insertBefore(audioEl, champRemplacement);
+          }
+          if (audioEl.paused) {
+            stopperAutresAudios(audioEl);
+            audioEl.play().catch(() => {});
+          } else {
+            audioEl.pause();
+          }
+        });
+        actions.append(btnEcouter);
+      }
+
+      const champRemplacement = document.createElement('div');
+      champRemplacement.className = 'prep-edit';
+      champRemplacement.hidden = !piste.erreur;
+
+      const btnModifier = document.createElement('button');
+      btnModifier.type = 'button';
+      btnModifier.className = 'bouton bouton-secondaire bouton-petit';
+      btnModifier.textContent = 'Modifier';
+      btnModifier.addEventListener('click', () => {
+        champRemplacement.hidden = !champRemplacement.hidden;
+        if (!champRemplacement.hidden) inputRemplacement.focus();
+      });
+
       const btnRetirer = document.createElement('button');
       btnRetirer.type = 'button';
-      btnRetirer.className = 'bouton bouton-secondaire';
-      btnRetirer.textContent = 'Retirer';
+      btnRetirer.className = 'bouton bouton-secondaire bouton-petit';
+      btnRetirer.textContent = '✕';
+      btnRetirer.title = 'Retirer cette piste';
+      btnRetirer.setAttribute('aria-label', `Retirer la piste ${index + 1}`);
       btnRetirer.addEventListener('click', () => {
         preparationPistes.splice(index, 1);
         synchroniserTextareaDepuisPreparation();
         if (!preparationPistes.length) {
-          preparationActive = false;
+          fermerPreparation();
+          return;
         }
         rendrePreparation();
       });
 
-      entete.append(infos, btnRetirer);
+      actions.append(btnModifier, btnRetirer);
+      entete.append(infos, actions);
       li.append(entete);
-
-      if (piste.streamUrl && !piste.erreur) {
-        const audio = document.createElement('audio');
-        audio.className = 'piste-audio';
-        audio.controls = true;
-        audio.preload = 'none';
-        audio.src = piste.streamUrl;
-        li.append(audio);
-      }
-
-      const champRemplacement = document.createElement('div');
-      champRemplacement.className = 'champ champ-ligne';
-      champRemplacement.style.marginTop = '0.6rem';
-      champRemplacement.style.marginBottom = '0';
 
       const inputRemplacement = document.createElement('input');
       inputRemplacement.type = 'text';
@@ -1023,23 +1101,40 @@
 
       const btnAppliquer = document.createElement('button');
       btnAppliquer.type = 'button';
-      btnAppliquer.className = 'bouton bouton-secondaire';
+      btnAppliquer.className = 'bouton bouton-secondaire bouton-petit';
       btnAppliquer.textContent = 'Remplacer';
-      btnAppliquer.addEventListener('click', () => {
+      btnAppliquer.addEventListener('click', async () => {
         const nouvelleValeur = inputRemplacement.value.trim();
         if (!nouvelleValeur) return;
-        preparationPistes[index] = {
-          entree: nouvelleValeur,
-          etaitUrl: estUrlHttp(nouvelleValeur),
-          urlResolue: nouvelleValeur,
-          artiste: '',
-          titre: nouvelleValeur,
-          duree: null,
-          streamUrl: null,
-          erreur: null,
-        };
-        synchroniserTextareaDepuisPreparation();
-        rendrePreparation();
+        btnAppliquer.disabled = true;
+        inputRemplacement.disabled = true;
+        btnAppliquer.textContent = 'Préparation…';
+        try {
+          const data = await requete('/api/apercu', {
+            method: 'POST',
+            body: JSON.stringify({ items: [nouvelleValeur] }),
+          });
+          const r = Array.isArray(data && data.resultats) && data.resultats[0];
+          if (r) {
+            preparationPistes[index] = {
+              entree: r.entree_originale || nouvelleValeur,
+              etaitUrl: Boolean(r.etait_url),
+              urlResolue: r.url_resolue || r.entree_originale || nouvelleValeur,
+              artiste: r.artiste || '',
+              titre: r.titre || r.entree_originale || nouvelleValeur,
+              duree: r.duree || null,
+              streamUrl: r.stream_url || null,
+              erreur: r.erreur || null,
+            };
+          }
+          synchroniserTextareaDepuisPreparation();
+          rendrePreparation();
+        } catch (err) {
+          notifier(err.message || 'Impossible de préparer le son de remplacement.', 'erreur');
+          btnAppliquer.disabled = false;
+          inputRemplacement.disabled = false;
+          btnAppliquer.textContent = 'Remplacer';
+        }
       });
 
       champRemplacement.append(inputRemplacement, btnAppliquer);
@@ -1096,11 +1191,14 @@
   }
 
   /* ------------------------------------------------------------------------
-     Formulaire de lot & suivi en temps réel
+     Formulaire de lot, annulation, relance des échecs & suivi
      ------------------------------------------------------------------------ */
   let minuteurSuivi = null;
   let lotActifId = null;
+  let lotActifEnCours = false;
   let echecsSuivi = 0;
+  let derniereConfirmationLotId = null;
+  let cleTerminesRendue = '';
 
   function lireItems() {
     return el.items.value
@@ -1127,20 +1225,43 @@
     }
   }
 
+  function afficherBilan(texte, type = 'info') {
+    el.bilanLot.textContent = texte;
+    el.bilanLot.className = `message ${type}`;
+    el.bilanLot.hidden = false;
+  }
+
+  function masquerBilan() {
+    el.bilanLot.hidden = true;
+    el.bilanLot.textContent = '';
+  }
+
   function rendreLot(lot) {
     el.zoneSuivi.hidden = false;
     lotActifId = lot.id;
     ecrireStockage(CLE_DERNIER_LOT, lot.id);
 
+    const etat = lot.etat || 'en_cours';
     definirTexte(el.lotId, lot.id || '—');
-    definirTexte(el.lotEtat, lot.etat || 'en cours');
+    definirTexte(el.lotEtat, LIBELLES_ETAT_LOT[etat] || etat);
 
     const pistes = Array.isArray(lot.pistes) ? lot.pistes : [];
     const total = pistes.length;
     const termines = typeof lot.pistes_terminees === 'number'
       ? lot.pistes_terminees
-      : pistes.filter((p) => p.statut === 'termine' || p.statut === 'erreur').length;
-    definirTexte(el.lotCompteur, `${termines} / ${total}`);
+      : pistes.filter((p) => p.statut === 'termine' || p.statut === 'erreur' || p.statut === 'annule').length;
+
+    const nbOk = typeof lot.nb_ok === 'number'
+      ? lot.nb_ok
+      : pistes.filter((p) => p.statut === 'termine').length;
+    const nbErreurs = typeof lot.nb_erreurs === 'number'
+      ? lot.nb_erreurs
+      : pistes.filter((p) => p.statut === 'erreur').length;
+
+    definirTexte(
+      el.lotCompteur,
+      `${termines} / ${total} · ${nbOk} ok · ${nbErreurs} échec${nbErreurs > 1 ? 's' : ''}`
+    );
 
     const dossier = lot.dossier_affiche || lot.dossier_cible || '—';
     definirTexte(el.lotDossier, dossier);
@@ -1151,7 +1272,40 @@
     el.progGlobale.value = pct;
     definirTexte(el.progTexte, `${pct.toFixed(1).replace('.', ',')} %`);
 
-    const elementsPistes = pistes.map((p) => {
+    const estEnCours = etat === 'en_cours';
+    lotActifEnCours = estEnCours;
+    el.btnAnnulerLot.hidden = !estEnCours;
+    el.btnAnnulerLot.disabled = !estEnCours;
+    el.btnRelancerEchecs.hidden = estEnCours || nbErreurs === 0;
+    el.btnRelancerEchecs.disabled = estEnCours || nbErreurs === 0;
+
+    if (estEnCours) {
+      masquerBilan();
+    } else if (etat === 'annule') {
+      afficherBilan(
+        `Téléchargement annulé (${nbOk} son${nbOk > 1 ? 's' : ''} terminé${nbOk > 1 ? 's' : ''}, fichiers partiels nettoyés).`,
+        'info'
+      );
+    } else if (etat === 'termine' && nbErreurs === 0 && total > 0) {
+      const msg = `Tous les sons ont bien été téléchargés (${nbOk}/${total} sans erreur) !`;
+      afficherBilan(msg, 'succes');
+      if (derniereConfirmationLotId !== lot.id) {
+        derniereConfirmationLotId = lot.id;
+        messageFormulaire(msg, 'succes');
+        notifier(msg, 'succes');
+      }
+    } else if (etat === 'termine' && nbErreurs > 0) {
+      afficherBilan(
+        `${nbOk} son${nbOk > 1 ? 's' : ''} téléchargé${nbOk > 1 ? 's' : ''} · ${nbErreurs} en erreur. Tu peux relancer uniquement les échecs.`,
+        'erreur'
+      );
+    } else {
+      masquerBilan();
+    }
+
+    const pistesVisibles = pistes.filter((p) => p.statut !== 'termine');
+
+    const elementsPistes = pistesVisibles.map((p) => {
       const fragment = el.modelePiste.content.cloneNode(true);
       const li = fragment.querySelector('.piste');
       const statut = p.statut || 'en_attente';
@@ -1162,13 +1316,12 @@
       const badgeEl = fragment.querySelector('[data-role="statut"]');
       const progEl = fragment.querySelector('.piste-progression');
       const errEl = fragment.querySelector('.piste-erreur');
-      const audioEl = fragment.querySelector('.piste-audio');
 
       definirTexte(titreEl, p.titre || p.entree || `Piste ${Number(p.id) + 1}`);
       definirTexte(artisteEl, p.artiste ? ` — ${p.artiste}` : '');
       definirTexte(badgeEl, LIBELLES_STATUT[statut] || statut);
 
-      const progPiste = typeof p.progression === 'number' ? p.progression : (statut === 'termine' ? 100 : 0);
+      const progPiste = typeof p.progression === 'number' ? p.progression : 0;
       progEl.value = progPiste;
 
       if (p.erreur) {
@@ -1176,19 +1329,80 @@
         errEl.hidden = false;
       }
 
-      if (statut === 'termine') {
-        audioEl.src = `/api/pistes/${encodeURIComponent(lot.id)}/${encodeURIComponent(p.id)}/audio`;
-        audioEl.hidden = false;
-      }
-
       return fragment;
     });
 
     el.listePistes.replaceChildren(...elementsPistes);
 
-    if (lot.etat === 'termine') {
-      stopperSuivi();
+    const pistesTerminees = pistes.filter((p) => p.statut === 'termine');
+    if (el.zoneTermines && el.listeTermines && el.modelePisteTerminee) {
+      if (!pistesTerminees.length) {
+        el.zoneTermines.hidden = true;
+        el.zoneTermines.open = false;
+        el.listeTermines.replaceChildren();
+        cleTerminesRendue = '';
+      } else {
+        el.zoneTermines.hidden = false;
+        definirTexte(
+          el.resumeTermines,
+          `Pistes terminées (${pistesTerminees.length})`
+        );
+        const nouvelleCle = `${lot.id}:${pistesTerminees.map((p) => `${p.id}:${p.fichier || ''}`).join(',')}`;
+        if (nouvelleCle !== cleTerminesRendue) {
+          cleTerminesRendue = nouvelleCle;
+          const noeudsTermines = pistesTerminees.map((p) => {
+            const fragment = el.modelePisteTerminee.content.cloneNode(true);
+            definirTexte(
+              fragment.querySelector('.piste-titre'),
+              p.titre || p.entree || `Piste ${Number(p.id) + 1}`
+            );
+            definirTexte(
+              fragment.querySelector('.piste-artiste'),
+              p.artiste ? ` — ${p.artiste}` : ''
+            );
+            definirTexte(
+              fragment.querySelector('.piste-fichier'),
+              p.fichier || ''
+            );
+            const audio = fragment.querySelector('.piste-audio');
+            if (audio) {
+              audio.src = `/api/pistes/${encodeURIComponent(lot.id)}/${encodeURIComponent(p.id)}/audio`;
+            }
+            return fragment;
+          });
+          el.listeTermines.replaceChildren(...noeudsTermines);
+        }
+      }
     }
+
+    if (estEnCours && minuteurSuivi === null) {
+      minuteurSuivi = window.setInterval(() => rafraichirLot(lot.id), INTERVALLE_SUIVI_MS);
+    } else if (!estEnCours) {
+      stopperSuivi();
+      rafraichirHistorique();
+    }
+  }
+
+  async function rafraichirHistorique() {
+    if (!el.selectHistorique) return;
+    try {
+      const lots = await requete('/api/traitements');
+      if (!Array.isArray(lots) || lots.length <= 1) {
+        el.selectHistorique.hidden = true;
+        return;
+      }
+      const options = lots.map((l) => {
+        const opt = document.createElement('option');
+        opt.value = l.id;
+        const total = Array.isArray(l.pistes) ? l.pistes.length : 0;
+        const ok = typeof l.nb_ok === 'number' ? l.nb_ok : 0;
+        opt.textContent = `${l.categorie || 'Lot'} (${ok}/${total}) · ${LIBELLES_ETAT_LOT[l.etat] || l.etat}`;
+        opt.selected = l.id === lotActifId;
+        return opt;
+      });
+      el.selectHistorique.replaceChildren(...options);
+      el.selectHistorique.hidden = false;
+    } catch (_) {}
   }
 
   async function rafraichirLot(id) {
@@ -1214,6 +1428,46 @@
     minuteurSuivi = window.setInterval(() => rafraichirLot(id), INTERVALLE_SUIVI_MS);
   }
 
+  async function annulerLotEnCours() {
+    if (!lotActifId) return;
+    el.btnAnnulerLot.disabled = true;
+    const texteOriginal = el.btnAnnulerLot.textContent;
+    el.btnAnnulerLot.textContent = 'Annulation…';
+
+    try {
+      await requete(`/api/traitements/${encodeURIComponent(lotActifId)}/annuler`, {
+        method: 'POST',
+      });
+      await rafraichirLot(lotActifId);
+      notifier('Téléchargement annulé et fichiers partiels nettoyés.', 'info');
+    } catch (err) {
+      notifier(err.message || "Impossible d'annuler le téléchargement.", 'erreur');
+      el.btnAnnulerLot.disabled = false;
+    } finally {
+      el.btnAnnulerLot.textContent = texteOriginal;
+    }
+  }
+
+  async function relancerEchecsLot() {
+    if (!lotActifId) return;
+    el.btnRelancerEchecs.disabled = true;
+    const texteOriginal = el.btnRelancerEchecs.textContent;
+    el.btnRelancerEchecs.textContent = 'Relance…';
+
+    try {
+      derniereConfirmationLotId = null;
+      await requete(`/api/traitements/${encodeURIComponent(lotActifId)}/relancer-echecs`, {
+        method: 'POST',
+      });
+      demarrerSuivi(lotActifId);
+    } catch (err) {
+      notifier(err.message || 'Impossible de relancer les échecs.', 'erreur');
+      el.btnRelancerEchecs.disabled = false;
+    } finally {
+      el.btnRelancerEchecs.textContent = texteOriginal;
+    }
+  }
+
   async function soumettreLot(evt) {
     evt.preventDefault();
     effacerValidation();
@@ -1237,7 +1491,10 @@
       return;
     }
 
+    fermerPreparation();
+
     const categorie = nettoyerCategorie(el.categorie.value) || 'Général';
+    if (!el.destination.value.trim()) synchroniserDepuisCategorie();
     resoudreMotCleDestination();
     const dossierPerso = nettoyerChemin(el.destination.value) || null;
 
@@ -1257,7 +1514,9 @@
         body: JSON.stringify(payload),
       });
       if (res && res.lot_id) {
+        derniereConfirmationLotId = null;
         demarrerSuivi(res.lot_id);
+        rafraichirHistorique();
         el.zoneSuivi.scrollIntoView({ behavior: prefereMoinsDeMouvement() ? 'auto' : 'smooth', block: 'start' });
       }
     } catch (err) {
@@ -1285,6 +1544,12 @@
   function brancherArretAppli() {
     if (!el.btnArreter) return;
     el.btnArreter.addEventListener('click', async () => {
+      if (lotActifEnCours) {
+        const ok = window.confirm(
+          "Un lot est encore en cours de téléchargement. Arrêter quand même l'application ?"
+        );
+        if (!ok) return;
+      }
       el.btnArreter.disabled = true;
       stopperSuivi();
       definirTexte(el.etatArret, 'Arrêt en cours…');
@@ -1307,23 +1572,84 @@
     rendreCategories();
     rendreRaccourcis();
     appliquerValeursParDefautAuFormulaire();
+    restaurerBrouillon();
     brancherDestination();
     brancherPanneau();
     brancherArretAppli();
 
+    [el.items, el.categorie, el.destination].forEach((champ) => {
+      if (champ) champ.addEventListener('input', sauvegarderBrouillon);
+    });
+
     el.items.addEventListener('input', effacerValidation);
 
+    if (el.btnParcourirDest) {
+      el.btnParcourirDest.addEventListener('click', () =>
+        choisirDossierPourChamp(el.destination, el.btnParcourirDest, (m) => statutDestination(m, Boolean(m)))
+      );
+    }
+    if (el.btnParcourirRacc) {
+      el.btnParcourirRacc.addEventListener('click', () =>
+        choisirDossierPourChamp(el.persoRaccChemin, el.btnParcourirRacc, (m) => messageRaccourci(m, Boolean(m)))
+      );
+    }
+
     el.btnPreparer.addEventListener('click', preparerApercu);
-    el.btnViderPreparation.addEventListener('click', () => {
-      preparationActive = false;
-      rendrePreparation();
-    });
+    if (el.btnMasquerPreparation) {
+      el.btnMasquerPreparation.addEventListener('click', masquerPreparation);
+    }
+    el.btnViderPreparation.addEventListener('click', fermerPreparation);
+
+    el.listePreparation.addEventListener(
+      'play',
+      (evt) => {
+        if (evt.target && evt.target.tagName === 'AUDIO') stopperAutresAudios(evt.target);
+      },
+      true
+    );
+    if (el.listeTermines) {
+      el.listeTermines.addEventListener(
+        'play',
+        (evt) => {
+          if (evt.target && evt.target.tagName === 'AUDIO') stopperAutresAudios(evt.target);
+        },
+        true
+      );
+    }
 
     el.form.addEventListener('submit', soumettreLot);
 
-    el.btnOuvrirLot.addEventListener('click', () => {
-      if (lotActifId) ouvrirDossier({ lot_id: lotActifId });
+    el.btnAnnulerLot.addEventListener('click', annulerLotEnCours);
+    el.btnRelancerEchecs.addEventListener('click', relancerEchecsLot);
+
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Escape') {
+        if (el.dialog && el.dialog.open) {
+          fermerPanneau();
+        } else if (!el.zonePreparation.hidden) {
+          masquerPreparation();
+        } else if (dyn.notifBoite && !dyn.notifBoite.hidden) {
+          masquerNotification();
+        }
+        return;
+      }
+      if ((evt.ctrlKey || evt.metaKey) && evt.key === 'Enter') {
+        if (el.dialog && el.dialog.open) return;
+        evt.preventDefault();
+        if (evt.shiftKey) preparerApercu();
+        else el.form.requestSubmit();
+      }
     });
+
+    if (el.selectHistorique) {
+      el.selectHistorique.addEventListener('change', () => {
+        const id = el.selectHistorique.value;
+        if (id) demarrerSuivi(id);
+      });
+    }
+
+    verifierSante();
+    rafraichirHistorique();
 
     const dernierLot = lireStockage(CLE_DERNIER_LOT);
     if (dernierLot) {

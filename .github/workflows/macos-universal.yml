@@ -1,0 +1,116 @@
+name: Build macOS Universal2
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+  release:
+    types: [published]
+
+jobs:
+  build-arch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-14
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build TrackSnap (${{ matrix.arch }})
+        run: |
+          pyinstaller --noconfirm --windowed --onedir \
+            --name TrackSnap \
+            --icon static/Snaptracklogo.ico \
+            --add-data "templates:templates" \
+            --add-data "static:static" \
+            --hidden-import app \
+            app.py
+
+      - name: Archive arch bundle
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/TrackSnap.app TrackSnap-${{ matrix.arch }}.zip
+
+      - name: Upload arch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tracksnap-${{ matrix.arch }}
+          path: TrackSnap-${{ matrix.arch }}.zip
+
+  merge-universal:
+    needs: build-arch
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Intel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tracksnap-x86_64
+          path: artifacts/x86_64
+
+      - name: Download Apple Silicon artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tracksnap-arm64
+          path: artifacts/arm64
+
+      - name: Extract and merge Universal2 bundle
+        run: |
+          mkdir -p work/x86_64 work/arm64 dist
+          ditto -x -k artifacts/x86_64/TrackSnap-x86_64.zip work/x86_64
+          ditto -x -k artifacts/arm64/TrackSnap-arm64.zip work/arm64
+
+          cp -R work/arm64/TrackSnap.app dist/TrackSnap.app
+
+          # Fusion du binaire principal
+          lipo -create \
+            work/x86_64/TrackSnap.app/Contents/MacOS/TrackSnap \
+            work/arm64/TrackSnap.app/Contents/MacOS/TrackSnap \
+            -output dist/TrackSnap.app/Contents/MacOS/TrackSnap
+
+          # Fusion des bibliotheques Mach-O (.dylib / .so) communes
+          while IFS= read -r -d '' arm_bin; do
+            rel="${arm_bin#work/arm64/TrackSnap.app/}"
+            intel_bin="work/x86_64/TrackSnap.app/${rel}"
+            out_bin="dist/TrackSnap.app/${rel}"
+            if [ -f "$intel_bin" ] && file "$arm_bin" | grep -q "Mach-O" && file "$intel_bin" | grep -q "Mach-O"; then
+              lipo -create "$intel_bin" "$arm_bin" -output "$out_bin" 2>/dev/null || true
+            fi
+          done < <(find work/arm64/TrackSnap.app/Contents -type f \( -name "*.dylib" -o -name "*.so" \) -print0)
+
+          lipo -info dist/TrackSnap.app/Contents/MacOS/TrackSnap
+          cp LIRE-MOI-MAC.txt dist/LIRE-MOI-MAC.txt
+          ditto -c -k --sequesterRsrc --keepParent dist TrackSnap-macOS-universal2.zip
+
+      - name: Upload Universal2 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrackSnap-macOS-universal2
+          path: TrackSnap-macOS-universal2.zip
+
+      - name: Attach to Release (if tag/release)
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: TrackSnap-macOS-universal2.zip

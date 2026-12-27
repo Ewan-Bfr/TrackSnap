@@ -8,8 +8,8 @@
   <title>TrackSnap</title>
   <link rel="icon" type="image/x-icon" href="/static/Snaptracklogo.ico">
 
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=2">
+  <script src="/static/app.js?v=2" defer></script>
 </head>
 
 <body>
@@ -42,6 +42,8 @@
 
   <main id="contenu-principal" class="principal">
 
+    <p id="alerte-sante" class="message erreur" role="alert" hidden></p>
+
     <!-- ===================== FORMULAIRE DE LOT ===================== -->
     <section class="carte verre" aria-labelledby="titre-lot">
       <h2 id="titre-lot" class="carte-titre">Nouveau lot</h2>
@@ -54,8 +56,7 @@
                     placeholder="https://…&#10;Artiste - Titre libre de droits&#10;…"
                     aria-describedby="aide-items" required></textarea>
           <p id="aide-items" class="aide">
-            Maximum 50 pistes par lot. Tu peux cliquer sur <strong>Préparer &amp; pré-écouter</strong> pour vérifier les recherches,
-            remplacer un lien sur place ou retirer une piste avant de lancer le téléchargement.
+            Maximum 50 pistes par lot · <code>Ctrl+Entrée</code> pour lancer, <code>Ctrl+Maj+Entrée</code> pour préparer.
           </p>
         </div>
 
@@ -66,9 +67,14 @@
               <h3 class="preparation-titre">Pré-écoute &amp; validation avant téléchargement</h3>
               <p id="preparation-resume" class="aide"></p>
             </div>
-            <button type="button" id="btn-vider-preparation" class="bouton bouton-secondaire">
-              Masquer
-            </button>
+            <div class="suivi-actions">
+              <button type="button" id="btn-masquer-preparation" class="bouton bouton-secondaire bouton-petit">
+                Masquer
+              </button>
+              <button type="button" id="btn-vider-preparation" class="bouton bouton-secondaire bouton-petit">
+                Vider
+              </button>
+            </div>
           </div>
           <ul id="liste-preparation" class="liste-preparation"></ul>
         </div>
@@ -77,10 +83,8 @@
 
           <div class="champ">
             <label for="categorie">Catégorie</label>
-            <input type="text" id="categorie" name="categorie" list="liste-categories"
-                   maxlength="100" autocomplete="off" placeholder="Ex. Rap FR, Electro" required>
-            <datalist id="liste-categories"></datalist>
-            <div id="categories-rapides" class="puces" role="group" aria-label="Catégories favorites"></div>
+            <select id="categorie" name="categorie" required></select>
+            <div id="categories-rapides" class="puces" role="group" aria-label="Catégories et raccourcis"></div>
           </div>
 
           <div class="champ">
@@ -94,28 +98,40 @@
         </div>
 
         <div class="champ">
-          <label for="dossier-destination">
-            Dossier de destination <span class="aide">(facultatif)</span>
-          </label>
+          <details id="details-raccourcis" class="details-raccourcis">
+            <summary class="termines-resume">Gérer / Créer un raccourci de dossier</summary>
+            <div class="details-raccourcis-corps">
+              <div class="champ" style="margin-bottom: 0;">
+                <label for="raccourci-nom">Nom de la catégorie</label>
+                <input type="text" id="raccourci-nom" maxlength="60" autocomplete="off"
+                       placeholder="Ex. Rap FR, Rap US, Test">
+              </div>
 
-          <div class="champ champ-ligne" style="margin-bottom: 0;">
-            <input type="text" id="dossier-destination" name="dossier_destination"
-                   maxlength="500" autocomplete="off" spellcheck="false"
-                   placeholder="C:\Users\Nom\Music\Rap_FR"
-                   aria-describedby="aide-destination statut-destination">
-            <button type="button" id="btn-enregistrer-raccourci" class="bouton bouton-secondaire"
-                    title="Enregistrer ce dossier comme raccourci pour le mot-clé saisi dans « Catégorie »">
-              Mémoriser
-            </button>
-          </div>
+              <div class="champ" style="margin-bottom: 0;">
+                <label for="dossier-destination">Dossier de destination</label>
+                <div class="champ champ-ligne" style="margin-bottom: 0;">
+                  <input type="text" id="dossier-destination" name="dossier_destination"
+                         maxlength="500" autocomplete="off" spellcheck="false"
+                         placeholder="Chemin complet du dossier"
+                         aria-describedby="aide-destination statut-destination">
+                  <button type="button" id="btn-parcourir-destination" class="bouton bouton-secondaire"
+                          title="Choisir un dossier sur cette machine">
+                    Parcourir…
+                  </button>
+                  <button type="button" id="btn-enregistrer-raccourci" class="bouton bouton-secondaire"
+                          title="Enregistrer le couple catégorie → dossier">
+                    Mémoriser
+                  </button>
+                </div>
+              </div>
 
-          <div id="raccourcis-rapides" class="puces" role="group" aria-label="Raccourcis de dossiers"></div>
-
-          <p id="aide-destination" class="aide">
-            Chemin complet d'un dossier de ce PC. Laisse vide pour enregistrer dans
-            <code>downloads/&lt;catégorie&gt;/</code>.
-          </p>
-          <p id="statut-destination" class="aide" role="status" hidden></p>
+              <p id="aide-destination" class="aide">
+                Chemin complet d'un dossier local. Laisse vide pour enregistrer dans
+                <code>downloads/&lt;catégorie&gt;/</code>.
+              </p>
+              <p id="statut-destination" class="aide" role="status" hidden></p>
+            </div>
+          </details>
         </div>
 
         <div class="actions-formulaire">
@@ -135,9 +151,15 @@
     <section id="zone-suivi" class="carte verre" aria-labelledby="titre-suivi" hidden>
       <div class="carte-entete">
         <h2 id="titre-suivi" class="carte-titre">Suivi du lot</h2>
-        <button type="button" id="btn-ouvrir-lot" class="bouton bouton-secondaire">
-          Ouvrir le dossier du lot
-        </button>
+        <div class="suivi-actions">
+          <select id="select-historique-lots" class="select-compact" aria-label="Historique des lots récents" hidden></select>
+          <button type="button" id="btn-annuler-lot" class="bouton bouton-danger bouton-petit" hidden>
+            Annuler
+          </button>
+          <button type="button" id="btn-relancer-echecs" class="bouton bouton-secondaire bouton-petit" hidden>
+            Réessayer les échecs
+          </button>
+        </div>
       </div>
 
       <p class="meta-lot">
@@ -153,12 +175,21 @@
         <output id="progression-texte" for="progression-globale">0 %</output>
       </div>
 
-      <ul id="liste-pistes" class="liste-pistes" aria-live="polite"></ul>
+      <div id="suivi-details">
+        <p id="bilan-lot" class="message" role="status" aria-live="polite" hidden></p>
+
+        <ul id="liste-pistes" class="liste-pistes" aria-live="polite"></ul>
+
+        <details id="zone-termines" class="zone-termines" hidden>
+          <summary id="resume-termines" class="termines-resume">Pistes terminées (0)</summary>
+          <ul id="liste-termines" class="liste-pistes"></ul>
+        </details>
+      </div>
     </section>
   </main>
 
   <footer class="pied" role="contentinfo">
-    <p>Application locale · Fonctionne uniquement sur ce PC · </p>
+    <p>Application locale · Fonctionne uniquement sur cette machine</p>
   </footer>
 
   <template id="modele-piste">
@@ -172,7 +203,20 @@
       </div>
       <progress class="piste-progression" max="100" value="0" aria-label="Progression de la piste"></progress>
       <p class="piste-erreur" role="status" hidden></p>
-      <audio class="piste-audio" controls preload="none" hidden></audio>
+    </li>
+  </template>
+
+  <template id="modele-piste-terminee">
+    <li class="piste" data-statut="termine">
+      <div class="piste-ligne">
+        <p class="piste-nom">
+          <span class="piste-titre"></span>
+          <span class="piste-artiste"></span>
+        </p>
+        <span class="badge" data-role="statut">terminé</span>
+      </div>
+      <p class="aide piste-fichier-ligne"><code class="piste-fichier"></code></p>
+      <audio class="piste-audio" controls preload="none"></audio>
     </li>
   </template>
 
@@ -224,18 +268,6 @@
       </fieldset>
 
       <fieldset class="groupe">
-        <legend>Catégories favorites</legend>
-
-        <div class="champ champ-ligne">
-          <label class="sr-only" for="perso-nouvelle-categorie">Nouvelle catégorie favorite</label>
-          <input type="text" id="perso-nouvelle-categorie" maxlength="100" placeholder="Ex. Lo-fi" autocomplete="off">
-          <button type="button" id="btn-ajouter-categorie" class="bouton bouton-secondaire">Ajouter</button>
-        </div>
-
-        <ul id="perso-liste-categories" class="puces puces-editables" aria-label="Catégories favorites enregistrées"></ul>
-      </fieldset>
-
-      <fieldset class="groupe">
         <legend>Raccourcis de dossiers</legend>
 
         <p class="aide" style="margin-bottom: 0.9rem;">
@@ -250,8 +282,13 @@
 
         <div class="champ">
           <label for="perso-raccourci-chemin">Chemin complet du dossier</label>
-          <input type="text" id="perso-raccourci-chemin" maxlength="500" autocomplete="off" spellcheck="false"
-                 placeholder="C:\Users\Nom\Music\Rap_FR">
+          <div class="champ-ligne">
+            <input type="text" id="perso-raccourci-chemin" maxlength="500" autocomplete="off" spellcheck="false"
+                   placeholder="Chemin complet du dossier">
+            <button type="button" id="btn-parcourir-raccourci" class="bouton bouton-secondaire bouton-petit">
+              Parcourir…
+            </button>
+          </div>
         </div>
 
         <div class="actions-formulaire" style="margin-top: 0.4rem;">

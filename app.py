@@ -4,12 +4,15 @@ Backend local FastAPI : apercu/preeecoute, traitement par lot et classement audi
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import platform
 import re
 import shutil
 import signal
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -28,17 +31,30 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator
 from yt_dlp import YoutubeDL
 
 # --------------------------------------------------------------------------- #
-# Configuration (chemins relatifs au dossier du projet)
+# Configuration (chemins relatifs au dossier du projet ou de l'executable)
 # --------------------------------------------------------------------------- #
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    if sys.platform == "darwin":
+        BASE_DIR = Path.home() / "Library" / "Application Support" / "TrackSnap"
+    else:
+        BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+    RESOURCE_DIR = BASE_DIR
+
 DOWNLOADS_DIR = BASE_DIR / "downloads"
-TEMPLATES_DIR = BASE_DIR / "templates"
-STATIC_DIR = BASE_DIR / "static"
-APERCU_DIR = Path(tempfile.gettempdir()) / "studio_audio_apercu"
+TEMPLATES_DIR = RESOURCE_DIR / "templates"
+STATIC_DIR = RESOURCE_DIR / "static"
+APERCU_DIR = Path(tempfile.gettempdir()) / "tracksnap_apercu"
+TMP_DL_DIR = Path(tempfile.gettempdir()) / "tracksnap_tmp"
 APERCU_TTL_SECONDES = 3600
 
-for d in (DOWNLOADS_DIR, TEMPLATES_DIR, STATIC_DIR, APERCU_DIR):
+for d in (DOWNLOADS_DIR, APERCU_DIR, TMP_DL_DIR):
     d.mkdir(parents=True, exist_ok=True)
+if not getattr(sys, "frozen", False):
+    for d in (TEMPLATES_DIR, STATIC_DIR):
+        d.mkdir(parents=True, exist_ok=True)
 
 MAX_PISTES_PAR_LOT = 50
 MAX_TRAITEMENTS_SIMULTANES = 2
@@ -49,6 +65,15 @@ TELECHARGEMENT = "telechargement"
 CONVERSION = "conversion"
 TERMINE = "termine"
 ERREUR = "erreur"
+ANNULE = "annule"
+
+STATUTS_ACTIFS = (EN_ATTENTE, TELECHARGEMENT, CONVERSION)
+STATUTS_FINAUX = (TERMINE, ERREUR, ANNULE)
+
+
+class TelechargementAnnule(Exception):
+    """Levee lorsqu'un lot est annule par l'utilisateur."""
+
 
 # --------------------------------------------------------------------------- #
 # Etat en memoire
@@ -125,10 +150,7 @@ class DemandeLot(BaseModel):
     @field_validator("dossier_perso")
     @classmethod
     def _dossier_perso_valide(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return None
-        propre = v.strip().strip('"').strip("'")
-        return propre or None
+        return _valider_dossier_perso(v)
 
 
 class DemandeOuverture(BaseModel):
@@ -146,6 +168,22 @@ class DemandeOuverture(BaseModel):
             "output_dir",
         ),
     )
+
+    @field_validator("dossier_perso")
+    @classmethod
+    def _dossier_perso_valide(cls, v: Optional[str]) -> Optional[str]:
+        return _valider_dossier_perso(v)
+
+
+def _valider_dossier_perso(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    propre = v.strip().strip('"').strip("'")
+    if not propre:
+        return None
+    if any(ord(c) < 32 for c in propre):
+        raise ValueError("Chemin de dossier invalide (caracteres de controle interdits).")
+    return propre
 
 
 # --------------------------------------------------------------------------- #
@@ -207,14 +245,19 @@ def dossier_cible(
     dossier_perso: Optional[str] = None,
 ) -> Path:
     if dossier_perso:
+        if any(ord(c) < 32 for c in dossier_perso):
+            raise ValueError("Chemin de dossier invalide.")
         brut = Path(os.path.expandvars(os.path.expanduser(dossier_perso)))
         if not brut.is_absolute():
             brut = BASE_DIR / brut
-        dossier = brut
+        dossier = brut.resolve()
     else:
-        dossier = DOWNLOADS_DIR / nettoyer_nom(categorie)
+        nom_cat = nettoyer_nom(categorie) or "Général"
+        dossier = (DOWNLOADS_DIR / nom_cat).resolve()
 
-    return dossier.resolve()
+    if dossier.exists() and not dossier.is_dir():
+        raise ValueError("Le chemin specifie existe deja et n'est pas un dossier.")
+    return dossier
 
 
 def _formater_duree(secondes: Any) -> Optional[str]:
@@ -231,6 +274,37 @@ def _formater_duree(secondes: Any) -> Optional[str]:
     return f"{mins}:{secs:02d}"
 
 
+def _purger_dossier(dossier: Path) -> None:
+    if not dossier.exists():
+        return
+    for item in dossier.iterdir():
+        try:
+            if item.is_file() or item.is_symlink():
+                item.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _verifier_client_local(request: Request) -> None:
+    if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "Action reservee a la machine locale.")
+
+
+def _trouver_ffmpeg() -> Optional[str]:
+    nom = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    candidats = [
+        RESOURCE_DIR / nom,
+        BASE_DIR / nom,
+    ]
+    if sys.platform == "darwin":
+        candidats.extend([
+            Path("/opt/homebrew/bin/ffmpeg"),
+            Path("/usr/local/bin/ffmpeg"),
+        ])
+    for c in candidats:
+        if c.is_file():
+            return str(c)
+    return shutil.which("ffmpeg")
 def _nettoyer_apercus_expires(now: float) -> None:
     expires = [k for k, v in APERCU_CACHE.items() if v["exp"] < now]
     for k in expires:
@@ -314,7 +388,27 @@ def _resoudre_apercu_ligne(entree: str) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- #
 def maj_piste(lot_id: str, idx: int, **champs: Any) -> None:
     with VERROU:
-        LOTS[lot_id]["pistes"][idx].update(champs)
+        lot = LOTS.get(lot_id)
+        if lot and 0 <= idx < len(lot["pistes"]):
+            lot["pistes"][idx].update(champs)
+
+
+def est_annule(lot_id: str) -> bool:
+    with VERROU:
+        lot = LOTS.get(lot_id)
+        if not lot:
+            return True
+        return bool(lot.get("annule"))
+
+
+def _nettoyer_fichiers_temporaires(dossier: Path, prefixe: str) -> None:
+    if not dossier.exists():
+        return
+    for reste in dossier.glob(f"{prefixe}*"):
+        try:
+            reste.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def ecrire_tags(chemin: Path, artiste: str, titre: str, categorie: str) -> None:
@@ -330,20 +424,35 @@ def ecrire_tags(chemin: Path, artiste: str, titre: str, categorie: str) -> None:
 
 def traiter_piste(lot_id: str, idx: int) -> None:
     with VERROU:
-        lot = LOTS[lot_id]
-        entree = lot["pistes"][idx]["entree"]
+        lot = LOTS.get(lot_id)
+        if not lot or not (0 <= idx < len(lot["pistes"])):
+            return
+        piste = lot["pistes"][idx]
+        if lot.get("annule") or piste["statut"] == ANNULE:
+            piste["statut"] = ANNULE
+            piste["progression"] = 0
+            piste["erreur"] = None
+            _verifier_fin_lot(lot_id)
+            return
+        entree = piste["entree"]
         categorie = lot["categorie"]
         bitrate = lot["bitrate"]
         dossier = Path(lot["dossier"])
+        piste["statut"] = TELECHARGEMENT
+        piste["progression"] = 0
+        piste["erreur"] = None
 
     base_tmp = f"tmp_{lot_id}_{idx}"
     try:
-        dossier.mkdir(parents=True, exist_ok=True)
-        maj_piste(lot_id, idx, statut=TELECHARGEMENT, progression=0)
+        if est_annule(lot_id):
+            raise TelechargementAnnule()
 
+        dossier.mkdir(parents=True, exist_ok=True)
         cible = entree if est_url_http(entree) else f"ytsearch1:{entree}"
 
         def hook_telechargement(d: Dict[str, Any]) -> None:
+            if est_annule(lot_id):
+                raise TelechargementAnnule()
             if d.get("status") == "downloading":
                 total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
                 if total:
@@ -353,16 +462,19 @@ def traiter_piste(lot_id: str, idx: int) -> None:
                 maj_piste(lot_id, idx, statut=CONVERSION, progression=100)
 
         def hook_postprocess(d: Dict[str, Any]) -> None:
+            if est_annule(lot_id):
+                raise TelechargementAnnule()
             if d.get("status") == "started":
                 maj_piste(lot_id, idx, statut=CONVERSION)
 
+        ffmpeg_bin = _trouver_ffmpeg()
         options = {
             "format": "bestaudio/best",
             "noplaylist": True,
-            "outtmpl": str(dossier / f"{base_tmp}.%(ext)s"),
+            "outtmpl": str(TMP_DL_DIR / f"{base_tmp}.%(ext)s"),
             "quiet": True,
             "no_warnings": True,
-            "retries": 3,
+            "retries": 2,
             "socket_timeout": 30,
             "progress_hooks": [hook_telechargement],
             "postprocessor_hooks": [hook_postprocess],
@@ -374,56 +486,92 @@ def traiter_piste(lot_id: str, idx: int) -> None:
                 }
             ],
         }
+        if ffmpeg_bin:
+            options["ffmpeg_location"] = ffmpeg_bin
 
         with YoutubeDL(options) as ydl:
             info = ydl.extract_info(cible, download=True)
+
+        if est_annule(lot_id):
+            raise TelechargementAnnule()
+
         if info and "entries" in info:
             entrees = [e for e in info["entries"] if e]
             if not entrees:
                 raise RuntimeError("Aucun resultat trouve.")
             info = entrees[0]
 
-        mp3_tmp = dossier / f"{base_tmp}.mp3"
+        mp3_tmp = TMP_DL_DIR / f"{base_tmp}.mp3"
         if not mp3_tmp.exists():
             raise RuntimeError("Fichier MP3 introuvable apres conversion (ffmpeg installe ?).")
 
         artiste, titre = deduire_artiste_titre(info)
-        final = chemin_unique(dossier / f"{artiste} - {titre}.mp3")
-        mp3_tmp.rename(final)
-
         try:
-            ecrire_tags(final, artiste, titre, categorie)
+            ecrire_tags(mp3_tmp, artiste, titre, categorie)
         except Exception:
             pass
 
+        with VERROU:
+            lot = LOTS.get(lot_id)
+            if not lot or lot.get("annule"):
+                raise TelechargementAnnule()
+            final = chemin_unique(dossier / f"{artiste} - {titre}.mp3")
+            shutil.move(str(mp3_tmp), str(final))
+
         maj_piste(
-            lot_id, idx,
-            statut=TERMINE, progression=100, artiste=artiste, titre=titre,
-            fichier=final.name, erreur=None,
+            lot_id,
+            idx,
+            statut=TERMINE,
+            progression=100,
+            artiste=artiste,
+            titre=titre,
+            fichier=final.name,
+            erreur=None,
         )
+    except TelechargementAnnule:
+        _nettoyer_fichiers_temporaires(TMP_DL_DIR, base_tmp)
+        maj_piste(lot_id, idx, statut=ANNULE, progression=0, erreur=None)
     except Exception as exc:
-        maj_piste(lot_id, idx, statut=ERREUR, erreur=str(exc)[:300])
+        _nettoyer_fichiers_temporaires(TMP_DL_DIR, base_tmp)
+        if est_annule(lot_id):
+            maj_piste(lot_id, idx, statut=ANNULE, progression=0, erreur=None)
+        else:
+            maj_piste(lot_id, idx, statut=ERREUR, erreur=str(exc)[:300])
     finally:
-        for reste in dossier.glob(f"{base_tmp}.*"):
-            try:
-                reste.unlink()
-            except OSError:
-                pass
+        _nettoyer_fichiers_temporaires(TMP_DL_DIR, base_tmp)
         _verifier_fin_lot(lot_id)
 
 
 def _verifier_fin_lot(lot_id: str) -> None:
     with VERROU:
-        lot = LOTS[lot_id]
-        if all(p["statut"] in (TERMINE, ERREUR) for p in lot["pistes"]):
-            lot["etat"] = "termine"
+        lot = LOTS.get(lot_id)
+        if not lot:
+            return
+        if all(p["statut"] in STATUTS_FINAUX for p in lot["pistes"]):
+            lot["etat"] = "annule" if lot.get("annule") else "termine"
             lot["fin"] = datetime.now().isoformat(timespec="seconds")
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    _purger_dossier(APERCU_DIR)
+    _purger_dossier(TMP_DL_DIR)
+    try:
+        yield
+    finally:
+        with VERROU:
+            for lot in LOTS.values():
+                if lot.get("etat") == "en_cours":
+                    lot["annule"] = True
+        EXECUTEUR.shutdown(wait=False, cancel_futures=True)
+        _purger_dossier(APERCU_DIR)
+        _purger_dossier(TMP_DL_DIR)
 
 
 # --------------------------------------------------------------------------- #
 # Application FastAPI
 # --------------------------------------------------------------------------- #
-app = FastAPI(title="Traitement audio local")
+app = FastAPI(title="TrackSnap", lifespan=_lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -439,40 +587,35 @@ def accueil() -> Any:
 
 @app.get("/api/sante")
 def sante() -> Dict[str, Any]:
-    return {"ok": True, "ffmpeg": shutil.which("ffmpeg") is not None}
+    ffmpeg_bin = _trouver_ffmpeg()
+    return {
+        "ok": True,
+        "ffmpeg": ffmpeg_bin is not None,
+        "ffmpeg_detail": None if ffmpeg_bin else "ffmpeg est introuvable (ni embarque, ni dans le PATH).",
+    }
 
 
 @app.post("/api/apercu")
 def preparer_apercu(demande: DemandeApercu) -> Dict[str, Any]:
-    """Resout les recherches (et liens) et prepare un fichier temporaire pour la preecoute."""
-    resultats: List[Dict[str, Any]] = []
-    for ligne in demande.items:
-        if est_url_http(ligne):
-            resultats.append({
-                "entree_originale": ligne,
-                "etait_url": True,
-                "url_resolue": ligne,
-                "artiste": "",
-                "titre": ligne,
-                "duree": None,
-                "stream_url": None,
-                "erreur": None,
-            })
-            continue
-
+    """Resout les recherches et liens en parallele et prepare un fichier temporaire pour la preecoute."""
+    def _tache(ligne: str) -> Dict[str, Any]:
         try:
-            resultats.append(_resoudre_apercu_ligne(ligne))
+            return _resoudre_apercu_ligne(ligne)
         except Exception as exc:
-            resultats.append({
+            return {
                 "entree_originale": ligne,
-                "etait_url": False,
+                "etait_url": est_url_http(ligne),
                 "url_resolue": ligne,
                 "artiste": "",
                 "titre": ligne,
                 "duree": None,
                 "stream_url": None,
                 "erreur": str(exc)[:240],
-            })
+            }
+
+    nb_workers = min(4, max(1, len(demande.items)))
+    with ThreadPoolExecutor(max_workers=nb_workers) as pool:
+        resultats = list(pool.map(_tache, demande.items))
 
     return {"resultats": resultats}
 
@@ -504,22 +647,24 @@ def stream_apercu(apercu_id: str) -> FileResponse:
 
 @app.post("/api/traitements")
 def lancer_traitement(demande: DemandeLot) -> Dict[str, Any]:
-    if shutil.which("ffmpeg") is None:
-        raise HTTPException(500, "ffmpeg est introuvable dans le PATH.")
+    if _trouver_ffmpeg() is None:
+        raise HTTPException(500, "ffmpeg est introuvable (ni embarque, ni dans le PATH).")
 
     try:
         dossier = dossier_cible(
             demande.categorie,
             demande.dossier_perso,
         )
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+        dossier.mkdir(parents=True, exist_ok=True)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, f"Dossier de destination invalide : {e}")
 
     lot_id = uuid.uuid4().hex[:12]
     with VERROU:
         LOTS[lot_id] = {
             "id": lot_id,
             "etat": "en_cours",
+            "annule": False,
             "categorie": nettoyer_nom(demande.categorie),
             "dossier_perso": demande.dossier_perso,
             "bitrate": demande.bitrate,
@@ -528,8 +673,14 @@ def lancer_traitement(demande: DemandeLot) -> Dict[str, Any]:
             "fin": None,
             "pistes": [
                 {
-                    "id": i, "entree": e, "statut": EN_ATTENTE, "progression": 0,
-                    "artiste": None, "titre": None, "fichier": None, "erreur": None,
+                    "id": i,
+                    "entree": e,
+                    "statut": EN_ATTENTE,
+                    "progression": 0,
+                    "artiste": None,
+                    "titre": None,
+                    "fichier": None,
+                    "erreur": None,
                 }
                 for i, e in enumerate(demande.items)
             ],
@@ -540,16 +691,88 @@ def lancer_traitement(demande: DemandeLot) -> Dict[str, Any]:
     return {"lot_id": lot_id, "nb_pistes": len(demande.items)}
 
 
+@app.post("/api/traitements/{lot_id}/annuler")
+def annuler_lot(lot_id: str) -> Dict[str, Any]:
+    """Annule un lot en cours, nettoie les fichiers partiels et marque les pistes restantes comme annulees."""
+    prefixes_a_nettoyer: List[str] = []
+    with VERROU:
+        lot = LOTS.get(lot_id)
+        if lot is None:
+            raise HTTPException(404, "Lot introuvable.")
+        lot["annule"] = True
+        lot["etat"] = "annule"
+        lot["fin"] = datetime.now().isoformat(timespec="seconds")
+        for idx, p in enumerate(lot["pistes"]):
+            if p["statut"] in (EN_ATTENTE, TELECHARGEMENT, CONVERSION):
+                p["statut"] = ANNULE
+                p["progression"] = 0
+                p["erreur"] = None
+                prefixes_a_nettoyer.append(f"tmp_{lot_id}_{idx}")
+
+    for prefixe in prefixes_a_nettoyer:
+        _nettoyer_fichiers_temporaires(TMP_DL_DIR, prefixe)
+
+    return {"ok": True, "lot_id": lot_id, "etat": "annule"}
+
+
+@app.post("/api/traitements/{lot_id}/relancer-echecs")
+def relancer_echecs(lot_id: str) -> Dict[str, Any]:
+    """Relance uniquement les pistes en erreur du lot sans retoucher aux pistes deja terminees."""
+    if _trouver_ffmpeg() is None:
+        raise HTTPException(500, "ffmpeg est introuvable (ni embarque, ni dans le PATH).")
+
+    with VERROU:
+        lot = LOTS.get(lot_id)
+        if lot is None:
+            raise HTTPException(404, "Lot introuvable.")
+        if lot.get("etat") == "en_cours":
+            raise HTTPException(409, "Le lot est encore en cours de traitement.")
+
+        indices_erreur = [
+            i for i, p in enumerate(lot["pistes"]) if p["statut"] == ERREUR
+        ]
+        if not indices_erreur:
+            raise HTTPException(400, "Aucune piste en erreur a relancer.")
+
+        lot["annule"] = False
+        lot["etat"] = "en_cours"
+        lot["fin"] = None
+        for idx in indices_erreur:
+            lot["pistes"][idx].update({
+                "statut": EN_ATTENTE,
+                "progression": 0,
+                "erreur": None,
+            })
+
+    for idx in indices_erreur:
+        EXECUTEUR.submit(traiter_piste, lot_id, idx)
+
+    return {"ok": True, "lot_id": lot_id, "nb_relances": len(indices_erreur)}
+
+
 def _vue_lot(lot: Dict[str, Any]) -> Dict[str, Any]:
     pistes = lot["pistes"]
     total = len(pistes) or 1
-    termines = sum(1 for p in pistes if p["statut"] in (TERMINE, ERREUR))
-    globale = round(sum(p["progression"] if p["statut"] != ERREUR else 100 for p in pistes) / total, 1)
+    nb_ok = sum(1 for p in pistes if p["statut"] == TERMINE)
+    nb_erreurs = sum(1 for p in pistes if p["statut"] == ERREUR)
+    nb_annules = sum(1 for p in pistes if p["statut"] == ANNULE)
+    termines = sum(1 for p in pistes if p["statut"] in STATUTS_FINAUX)
+    globale = round(
+        sum(
+            100.0 if p["statut"] == TERMINE else (p["progression"] if p["statut"] in (TELECHARGEMENT, CONVERSION) else 0.0)
+            for p in pistes
+        )
+        / total,
+        1,
+    )
     vue = {k: v for k, v in lot.items() if k != "dossier"}
     vue["dossier_cible"] = lot["dossier"]
     vue["dossier_affiche"] = lot["dossier"]
     vue["pistes"] = [dict(p) for p in pistes]
     vue["pistes_terminees"] = termines
+    vue["nb_ok"] = nb_ok
+    vue["nb_erreurs"] = nb_erreurs
+    vue["nb_annules"] = nb_annules
     vue["progression_globale"] = globale
     return vue
 
@@ -588,8 +811,7 @@ def ecouter_piste(lot_id: str, piste_id: int) -> FileResponse:
 
 @app.post("/api/ouvrir-dossier")
 def ouvrir_dossier(demande: DemandeOuverture, request: Request) -> Dict[str, Any]:
-    if request.client and request.client.host not in ("127.0.0.1", "::1", "localhost"):
-        raise HTTPException(403, "Action reservee a la machine locale.")
+    _verifier_client_local(request)
 
     if demande.lot_id:
         with VERROU:
@@ -623,18 +845,144 @@ def ouvrir_dossier(demande: DemandeOuverture, request: Request) -> Dict[str, Any
     return {"ouvert": str(dossier)}
 
 
+@app.post("/api/choisir-dossier")
+def choisir_dossier(request: Request) -> Dict[str, Optional[str]]:
+    """Ouvre un selecteur de dossier natif au premier plan sur la machine locale."""
+    _verifier_client_local(request)
+
+    if platform.system() == "Windows":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "Add-Type -AssemblyName System.Drawing; "
+            "$owner = New-Object System.Windows.Forms.Form; "
+            "$owner.TopMost = $true; "
+            "$owner.ShowInTaskbar = $false; "
+            "$owner.FormBorderStyle = 'None'; "
+            "$owner.Opacity = 0; "
+            "$owner.Size = New-Object System.Drawing.Size(1, 1); "
+            "$owner.StartPosition = 'Manual'; "
+            "$owner.Location = New-Object System.Drawing.Point(0, 0); "
+            "$owner.Show(); "
+            "$owner.Activate(); "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.Description = 'Choisir un dossier de destination'; "
+            "$d.UseDescriptionForTitle = $true; "
+            "$res = $d.ShowDialog($owner); "
+            "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }; "
+            "$d.Dispose(); "
+            "$owner.Close(); "
+            "$owner.Dispose()"
+        )
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            raise HTTPException(500, f"Impossible d'ouvrir le selecteur de dossier : {exc}")
+
+        if res.returncode != 0:
+            detail = (res.stderr or "").strip() or "Erreur PowerShell."
+            raise HTTPException(500, f"Selecteur de dossier en echec : {detail[:200]}")
+
+        chemin = (res.stdout or "").strip() or None
+        return {"chemin": chemin}
+
+    if sys.platform == "darwin":
+        try:
+            res = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    'POSIX path of (choose folder with prompt "Choisir un dossier de destination")',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except Exception as exc:
+            raise HTTPException(500, f"Impossible d'ouvrir le selecteur macOS : {exc}")
+
+        if res.returncode != 0:
+            err = (res.stderr or "").strip()
+            if "-128" in err or "User canceled" in err:
+                return {"chemin": None}
+            raise HTTPException(500, f"Selecteur macOS en echec : {err[:200] or 'erreur inconnue'}")
+
+        chemin = (res.stdout or "").strip().rstrip("/") or None
+        return {"chemin": chemin}
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        racine = tk.Tk()
+        racine.withdraw()
+        racine.attributes("-topmost", True)
+        racine.lift()
+        racine.focus_force()
+        chemin = filedialog.askdirectory(
+            parent=racine,
+            title="Choisir un dossier de destination",
+        ) or None
+        racine.destroy()
+        return {"chemin": chemin}
+    except Exception as exc:
+        raise HTTPException(501, f"Selecteur de dossier indisponible : {exc}")
+
+
 @app.post("/api/arreter")
-def arreter_serveur() -> Dict[str, bool]:
+def arreter_serveur(request: Request) -> Dict[str, bool]:
     """Arrête proprement ce serveur FastAPI."""
+    _verifier_client_local(request)
+
     def _stop() -> None:
         time.sleep(0.3)
+        with VERROU:
+            for lot in LOTS.values():
+                if lot.get("etat") == "en_cours":
+                    lot["annule"] = True
+        EXECUTEUR.shutdown(wait=False, cancel_futures=True)
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=_stop, daemon=True).start()
     return {"ok": True}
 
 
+def _port_est_actif(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
 if __name__ == "__main__":
+    import webbrowser
     import uvicorn
 
-    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=False)
+    host = "127.0.0.1"
+    port = 8000
+    url = f"http://{host}:{port}"
+
+    if _port_est_actif(host, port):
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+        sys.exit(0)
+
+    def _ouvrir_navigateur() -> None:
+        time.sleep(1.2)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    threading.Thread(target=_ouvrir_navigateur, daemon=True).start()
+    uvicorn.run(app, host=host, port=port, reload=False)
+

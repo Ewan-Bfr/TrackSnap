@@ -1,0 +1,16 @@
+TrackSnap pour macOS — Premier lancement (Gatekeeper)
+===================================================
+
+L'application n'étant pas signée avec un certificat Apple Developer, macOS peut afficher un avertissement (« développeur non vérifié » ou « endommagé ») lors de la première ouverture.
+
+Deux méthodes simples pour autoriser TrackSnap :
+
+1. Via les Réglages Système (sans Terminal)
+   - Essaie d'ouvrir TrackSnap.app une première fois, puis ferme l'alerte.
+   - Ouvre : Réglages Système → Confidentialité et sécurité.
+   - Tout en bas, clique sur « Ouvrir quand même » à côté du message concernant TrackSnap.
+
+2. Via le Terminal (après avoir déplacé TrackSnap.app dans /Applications)
+   Exécute la commande suivante :
+
+   xattr -cr /Applications/TrackSnap.app
