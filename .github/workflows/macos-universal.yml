@@ -5,8 +5,15 @@ on:
   push:
     tags:
       - "v*"
-  release:
-    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  IMAGEIO_FFMPEG_VERSION: "0.6.0"
+  DENO_VERSION: "2.9.10"
+  ZIP_NAME: TrackSnap-macOS-universal2.zip
 
 jobs:
   build-arch:
@@ -17,28 +24,36 @@ jobs:
           - arch: x86_64
             runner: macos-15-intel
           - arch: arm64
-            runner: macos-14
-
+            runner: macos-15
     runs-on: ${{ matrix.runner }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller pillow
+          pip install -r requirements.txt pyinstaller pillow \
+            "imageio-ffmpeg==${IMAGEIO_FFMPEG_VERSION}" "deno==${DENO_VERSION}"
+
+      - name: Prepare embedded ffmpeg and deno
+        run: |
+          mkdir -p vendor
+          cp "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" vendor/ffmpeg
+          cp "$(python -c 'import deno; print(deno.find_deno_bin())')" vendor/deno
+          chmod +x vendor/ffmpeg vendor/deno
+          vendor/ffmpeg -hide_banner -encoders | grep libmp3lame
+          vendor/deno --version
 
       - name: Convert icon to TrackSnap.icns
         run: |
-          if [ -f static/Snaptracklogo.ico ]; then
-            python - <<'EOF'
+          python - <<'PY'
           from pathlib import Path
           from PIL import Image
 
@@ -48,91 +63,156 @@ jobs:
           for size in (16, 32, 128, 256, 512):
               img.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
               img.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
-          EOF
-            iconutil -c icns TrackSnap.iconset -o TrackSnap.icns || rm -f TrackSnap.icns
-            rm -rf TrackSnap.iconset
-          fi
+          PY
+          iconutil -c icns TrackSnap.iconset -o TrackSnap.icns
 
       - name: Build TrackSnap (${{ matrix.arch }})
         run: |
-          ICON_ARG=""
-          if [ -f TrackSnap.icns ]; then
-            ICON_ARG="--icon TrackSnap.icns"
-          fi
           pyinstaller --noconfirm --windowed --onedir \
             --name TrackSnap \
-            $ICON_ARG \
+            --icon TrackSnap.icns \
+            --osx-bundle-identifier fr.ewanbfr.tracksnap \
             --add-data "templates:templates" \
             --add-data "static:static" \
+            --add-data "THIRD_PARTY_NOTICES.txt:." \
+            --add-binary "vendor/ffmpeg:." \
+            --add-binary "vendor/deno:." \
             --hidden-import app \
             app.py
 
       - name: Archive arch bundle
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/TrackSnap.app TrackSnap-${{ matrix.arch }}.zip
+        run: ditto -c -k --keepParent dist/TrackSnap.app TrackSnap-${{ matrix.arch }}.zip
 
       - name: Upload arch artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tracksnap-${{ matrix.arch }}
           path: TrackSnap-${{ matrix.arch }}.zip
+          retention-days: 3
 
   merge-universal:
     needs: build-arch
-    runs-on: macos-14
+    runs-on: macos-15
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Download Intel artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: tracksnap-x86_64
-          path: artifacts/x86_64
+          path: artifacts
 
       - name: Download Apple Silicon artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: tracksnap-arm64
-          path: artifacts/arm64
+          path: artifacts
 
-      - name: Extract and merge Universal2 bundle
+      - name: Merge into a Universal2 app
         run: |
+          set -euo pipefail
           mkdir -p work/x86_64 work/arm64 dist
-          ditto -x -k artifacts/x86_64/TrackSnap-x86_64.zip work/x86_64
-          ditto -x -k artifacts/arm64/TrackSnap-arm64.zip work/arm64
+          ditto -x -k artifacts/TrackSnap-x86_64.zip work/x86_64
+          ditto -x -k artifacts/TrackSnap-arm64.zip work/arm64
+          X86=work/x86_64/TrackSnap.app
+          ARM=work/arm64/TrackSnap.app
+          APP=dist/TrackSnap.app
+          ditto "$ARM" "$APP"
 
-          cp -R work/arm64/TrackSnap.app dist/TrackSnap.app
-
-          # Fusion du binaire principal
-          lipo -create \
-            work/x86_64/TrackSnap.app/Contents/MacOS/TrackSnap \
-            work/arm64/TrackSnap.app/Contents/MacOS/TrackSnap \
-            -output dist/TrackSnap.app/Contents/MacOS/TrackSnap
-
-          # Fusion des bibliotheques Mach-O (.dylib / .so) communes
+          # Every Mach-O file is merged, whatever its extension
           while IFS= read -r -d '' arm_bin; do
-            rel="${arm_bin#work/arm64/TrackSnap.app/}"
-            intel_bin="work/x86_64/TrackSnap.app/${rel}"
-            out_bin="dist/TrackSnap.app/${rel}"
-            if [ -f "$intel_bin" ] && file "$arm_bin" | grep -q "Mach-O" && file "$intel_bin" | grep -q "Mach-O"; then
-              lipo -create "$intel_bin" "$arm_bin" -output "$out_bin" 2>/dev/null || true
+            file -b "$arm_bin" | grep -q "Mach-O" || continue
+            rel="${arm_bin#"$ARM"/}"
+            archs="$(lipo -archs "$arm_bin")"
+            if [[ "$archs" == *x86_64* && "$archs" == *arm64* ]]; then
+              continue
             fi
-          done < <(find work/arm64/TrackSnap.app/Contents -type f \( -name "*.dylib" -o -name "*.so" \) -print0)
+            if [ ! -f "$X86/$rel" ]; then
+              echo "::error::Missing in the Intel build: $rel"
+              exit 1
+            fi
+            lipo -create "$X86/$rel" "$arm_bin" -output "$APP/$rel"
+          done < <(find "$ARM" -type f -print0)
 
-          lipo -info dist/TrackSnap.app/Contents/MacOS/TrackSnap
-          cp LIRE-MOI-MAC.txt dist/LIRE-MOI-MAC.txt
-          ditto -c -k --sequesterRsrc --keepParent dist TrackSnap-macOS-universal2.zip
+          # Catch binaries that exist only in the Intel build
+          while IFS= read -r -d '' x86_bin; do
+            file -b "$x86_bin" | grep -q "Mach-O" || continue
+            rel="${x86_bin#"$X86"/}"
+            if [ ! -e "$APP/$rel" ]; then
+              echo "::error::Missing in the Apple Silicon build: $rel"
+              exit 1
+            fi
+          done < <(find "$X86" -type f -print0)
 
-      - name: Upload Universal2 artifact
-        uses: actions/upload-artifact@v4
+          chmod +x "$APP/Contents/MacOS/TrackSnap" \
+            "$APP/Contents/Frameworks/ffmpeg" "$APP/Contents/Frameworks/deno"
+
+          # lipo invalidates signatures: sign again (ad hoc)
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          lipo "$APP/Contents/MacOS/TrackSnap" -verify_arch x86_64 arm64
+          lipo "$APP/Contents/Frameworks/ffmpeg" -verify_arch x86_64 arm64
+          lipo "$APP/Contents/Frameworks/deno" -verify_arch x86_64 arm64
+
+          # TrackSnap.app sits at the root of the zip
+          ditto -c -k --keepParent "$APP" "$ZIP_NAME"
+
+      - name: Upload Universal2 zip (no zip inside a zip)
+        uses: actions/upload-artifact@v7
         with:
-          name: TrackSnap-macOS-universal2
-          path: TrackSnap-macOS-universal2.zip
+          path: ${{ env.ZIP_NAME }}
+          archive: false
 
-      - name: Attach to Release (if tag/release)
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
+  smoke-test:
+    needs: merge-universal
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Download Universal2 zip
+        uses: actions/download-artifact@v8
         with:
-          files: TrackSnap-macOS-universal2.zip
+          name: ${{ env.ZIP_NAME }}
+          skip-decompress: true
+
+      - name: Launch the app without Homebrew in PATH
+        run: |
+          set -euo pipefail
+          ditto -x -k "$ZIP_NAME" test
+          env PATH=/usr/bin:/bin test/TrackSnap.app/Contents/MacOS/TrackSnap > app.log 2>&1 &
+          APP_PID=$!
+          trap 'kill $APP_PID 2>/dev/null || true; cat app.log' EXIT
+          curl --silent --fail --retry 30 --retry-delay 2 --retry-connrefused \
+            http://127.0.0.1:8000/api/sante -o sante.json
+          cat sante.json
+          python3 - <<'PY'
+          import json
+          s = json.load(open("sante.json"))
+          for cle in ("ffmpeg_chemin", "deno_chemin"):
+              assert s[cle] and "TrackSnap.app" in s[cle], f"{cle} is not the embedded one: {s[cle]}"
+          PY
+          test/TrackSnap.app/Contents/Frameworks/ffmpeg -version | head -1
+          test/TrackSnap.app/Contents/Frameworks/deno --version | head -1
+
+  release:
+    needs: smoke-test
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Universal2 zip
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.ZIP_NAME }}
+          skip-decompress: true
+
+      - name: Attach to Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: ${{ env.ZIP_NAME }}
+          fail_on_unmatched_files: true
