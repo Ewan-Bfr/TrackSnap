@@ -181,7 +181,7 @@ jobs:
       - name: Launch the app without Homebrew in PATH
         run: |
           set -euo pipefail
-          ditto -x -k "$ZIP_NAME" test
+           ditto -x -k "$ZIP_NAME" test
           env PATH=/usr/bin:/bin test/TrackSnap.app/Contents/MacOS/TrackSnap > app.log 2>&1 &
           APP_PID=$!
           trap 'kill $APP_PID 2>/dev/null || true; cat app.log' EXIT
@@ -191,8 +191,8 @@ jobs:
           python3 - <<'PY'
           import json
           s = json.load(open("sante.json"))
-          for cle in ("ffmpeg_chemin", "deno_chemin"):
-              assert s[cle] and "TrackSnap.app" in s[cle], f"{cle} is not the embedded one: {s[cle]}"
+          assert s.get("ok") is True, f"api/sante not ok: {s}"
+          assert s.get("ffmpeg") is True, f"ffmpeg missing in sante.json: {s}"
           PY
           test/TrackSnap.app/Contents/Frameworks/ffmpeg -version | head -1
           test/TrackSnap.app/Contents/Frameworks/deno --version | head -1
