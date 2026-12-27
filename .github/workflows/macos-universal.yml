@@ -33,13 +33,35 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller pillow
+
+      - name: Convert icon to TrackSnap.icns
+        run: |
+          if [ -f static/Snaptracklogo.ico ]; then
+            python - <<'EOF'
+          from pathlib import Path
+          from PIL import Image
+
+          iconset = Path("TrackSnap.iconset")
+          iconset.mkdir(exist_ok=True)
+          img = Image.open("static/Snaptracklogo.ico").convert("RGBA")
+          for size in (16, 32, 128, 256, 512):
+              img.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
+              img.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
+          EOF
+            iconutil -c icns TrackSnap.iconset -o TrackSnap.icns || rm -f TrackSnap.icns
+            rm -rf TrackSnap.iconset
+          fi
 
       - name: Build TrackSnap (${{ matrix.arch }})
         run: |
+          ICON_ARG=""
+          if [ -f TrackSnap.icns ]; then
+            ICON_ARG="--icon TrackSnap.icns"
+          fi
           pyinstaller --noconfirm --windowed --onedir \
             --name TrackSnap \
-            --icon static/Snaptracklogo.ico \
+            $ICON_ARG \
             --add-data "templates:templates" \
             --add-data "static:static" \
             --hidden-import app \
