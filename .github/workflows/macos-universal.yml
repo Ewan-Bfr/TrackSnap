@@ -79,7 +79,7 @@ jobs:
 
   merge-universal:
     needs: build-arch
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: Checkout
