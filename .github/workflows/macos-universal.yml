@@ -99,20 +99,20 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: tracksnap-x86_64
-          path: artifacts
+          path: artifacts/x86_64
 
       - name: Download Apple Silicon artifact
         uses: actions/download-artifact@v8
         with:
           name: tracksnap-arm64
-          path: artifacts
+          path: artifacts/arm64
 
       - name: Merge into a Universal2 app
         run: |
           set -euo pipefail
           mkdir -p work/x86_64 work/arm64 dist
-          ditto -x -k artifacts/TrackSnap-x86_64.zip work/x86_64
-          ditto -x -k artifacts/TrackSnap-arm64.zip work/arm64
+          ditto -x -k artifacts/x86_64/TrackSnap-x86_64.zip work/x86_64
+          ditto -x -k artifacts/arm64/TrackSnap-arm64.zip work/arm64
           X86=work/x86_64/TrackSnap.app
           ARM=work/arm64/TrackSnap.app
           APP=dist/TrackSnap.app
@@ -120,6 +120,7 @@ jobs:
 
           # Every Mach-O file is merged, whatever its extension
           while IFS= read -r -d '' arm_bin; do
+            [ -L "$arm_bin" ] && continue
             file -b "$arm_bin" | grep -q "Mach-O" || continue
             rel="${arm_bin#"$ARM"/}"
             archs="$(lipo -archs "$arm_bin")"
@@ -135,6 +136,7 @@ jobs:
 
           # Catch binaries that exist only in the Intel build
           while IFS= read -r -d '' x86_bin; do
+            [ -L "$x86_bin" ] && continue
             file -b "$x86_bin" | grep -q "Mach-O" || continue
             rel="${x86_bin#"$X86"/}"
             if [ ! -e "$APP/$rel" ]; then
@@ -181,7 +183,7 @@ jobs:
       - name: Launch the app without Homebrew in PATH
         run: |
           set -euo pipefail
-           ditto -x -k "$ZIP_NAME" test
+          ditto -x -k "$ZIP_NAME" test
           env PATH=/usr/bin:/bin test/TrackSnap.app/Contents/MacOS/TrackSnap > app.log 2>&1 &
           APP_PID=$!
           trap 'kill $APP_PID 2>/dev/null || true; cat app.log' EXIT
